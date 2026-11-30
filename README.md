@@ -20,7 +20,7 @@ runs every step in order. Each step also runs on its own, and running one again 
 | Command | What it does |
 |---|---|
 | `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD` and the `hypr-dots` meta package from `pkg/`, and removes the `illogical-impulse-*` packages it replaces |
-| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units and records the commit it installed |
+| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units and registers the clone with the shell for updates |
 | `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, then runs `configs` |
 | `./install.sh system` | adds the user to `video`, `i2c` and `input`, loads `i2c-dev`, enables ydotool, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, and installs Google Sans and Google Sans Flex |
 | `./install.sh shell` | makes fish the login shell, which kitty starts |
@@ -75,8 +75,8 @@ Displays, which `settings/displays.lua` holds as `WAYLANDDRV_PRIMARY_MONITOR`. W
 `steam_app*` and `gamescope` open on the hidden special workspace `games` without taking the
 focus, and Super + G toggles it.
 
-The session's units are `proscenio`, `hypridle`, `cliphist-text`, `cliphist-image`,
-`wl-clip-persist` and the `hypr-dots-check` timer, all wanted by `hyprland-session.target`.
+The session's units are `proscenio`, `hypridle`, `cliphist-text`, `cliphist-image` and
+`wl-clip-persist`, all wanted by `hyprland-session.target`.
 
 ## Window bars
 
@@ -96,12 +96,11 @@ instead of letting xdg-open's fallback start a browser. Everything else goes to 
 
 ## Updates
 
-`configs` writes the clone's path and its commit to `~/.local/state/hypr-dots/installed`. Five
-minutes into the session and every six hours after, `hypr-dots-check.timer` runs
-`~/.local/bin/hypr-dots-check`, which fetches the clone's upstream branch and counts the commits it
-has past the installed one. When there are any, it notifies once for each new upstream head, with
-an **Update** action that opens kitty on `git pull --ff-only` and `./install.sh update` in the
-clone. A clone with no upstream branch, or no network, is left alone.
+The shell lists hypr-dots on Settings → System → Updates and in the sidebar. It checks the clone's upstream
+branch and updates it: pulls the clone, builds and installs the `hypr-dots` meta package, then runs
+`./install.sh configs`. `./install.sh configs` registers the clone by writing
+`$XDG_STATE_HOME/proscenio/dotfiles.toml` (`~/.local/state/proscenio/dotfiles.toml` by default) with the clone's
+path and the installed commit. `./install.sh update` does the package and configs steps from a terminal.
 
 ## License
 

@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 STATE=$HOME/.local/state/hypr-dots
+REGISTRATION=${XDG_STATE_HOME:-$HOME/.local/state}/proscenio/dotfiles.toml
 BACKUP=$STATE/backup/$(date +%Y%m%d-%H%M%S)
 SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packaging/PKGBUILD
 SHELL_PACKAGE=$HOME/.cache/proscenio/package
@@ -20,15 +21,12 @@ MANAGED=(
   .config/starship.toml
   .config/systemd/user/cliphist-image.service
   .config/systemd/user/cliphist-text.service
-  .config/systemd/user/hypr-dots-check.service
-  .config/systemd/user/hypr-dots-check.timer
   .config/systemd/user/hypridle.service
   .config/systemd/user/hyprland-session.target
   .config/systemd/user/proscenio.service
   .config/systemd/user/wl-clip-persist.service
   .config/wlogout
   .config/xdg-desktop-portal/hyprland-portals.conf
-  .local/bin/hypr-dots-check
   .local/bin/xdg-open
 )
 
@@ -48,10 +46,19 @@ SEEDED=(
   .local/state/dolphinstaterc
 )
 
+RETIRED_PATHS=(
+  .config/systemd/user/hypr-dots-check.service
+  .config/systemd/user/hypr-dots-check.timer
+  .local/bin/hypr-dots-check
+  .local/state/hypr-dots/installed
+  .local/state/hypr-dots/notified
+)
+
+RETIRED_UNIT=hypr-dots-check.timer
+
 UNITS=(
   cliphist-image.service
   cliphist-text.service
-  hypr-dots-check.timer
   hypridle.service
   proscenio.service
   wl-clip-persist.service
@@ -61,7 +68,7 @@ usage() {
   echo "usage: $0 [all|packages|configs|system|shell|update|diff]"
   echo "  packages  paru, the proscenio package and the hypr-dots meta package"
   echo "  configs   copies the configs in home/ into \$HOME, enables the session units and"
-  echo "            records the commit installed, for hypr-dots-check"
+  echo "            registers this clone with the shell for updates"
   echo "  system    groups, services, default apps, GTK and Qt settings, fonts"
   echo "  shell     makes fish the login shell"
   echo "  update    rebuilds the meta package when the installed one is not the version"
@@ -222,6 +229,19 @@ enable_units() {
   systemctl --user enable "${UNITS[@]}"
 }
 
+retire() {
+  local path
+  if systemctl --user cat "$RETIRED_UNIT" >/dev/null 2>&1; then
+    systemctl --user disable --now "$RETIRED_UNIT" >/dev/null 2>&1 || true
+  fi
+  for path in "${RETIRED_PATHS[@]}"; do
+    if [[ -e $HOME/$path || -L $HOME/$path ]]; then
+      rm -f "$HOME/$path"
+      echo "removed ~/$path"
+    fi
+  done
+}
+
 configs() {
   local path previous
   local changed_count=0
@@ -232,8 +252,9 @@ configs() {
   for path in "${SEEDED[@]}"; do
     seed "$path"
   done
+  retire
   enable_units
-  record_installed
+  register_with_shell
   if pgrep -x Hyprland >/dev/null; then
     hyprctl reload >/dev/null || true
   fi
@@ -244,11 +265,8 @@ configs() {
 }
 
 read_installed_commit() {
-  [[ -r $STATE/installed ]] || return 0
-  (
-    source "$STATE/installed"
-    echo "$commit"
-  )
+  [[ -r $REGISTRATION ]] || return 0
+  sed -n 's/^commit = "\(.*\)"$/\1/p' "$REGISTRATION"
 }
 
 report_commits() {
@@ -269,11 +287,24 @@ report_commits() {
   fi
 }
 
-record_installed() {
-  local commit
+quote_toml_string() {
+  local value=${1//\\/\\\\}
+  printf '"%s"' "${value//\"/\\\"}"
+}
+
+register_with_shell() {
+  local commit temporary_file
   commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || return 0
-  mkdir -p "$STATE"
-  printf 'repo=%q\ncommit=%q\n' "$REPO" "$commit" >"$STATE/installed"
+  mkdir -p "$(dirname "$REGISTRATION")"
+  temporary_file=$(mktemp "$REGISTRATION.XXXXXX")
+  {
+    echo 'name = "hypr-dots"'
+    echo "repository = $(quote_toml_string "$REPO")"
+    echo "commit = $(quote_toml_string "$commit")"
+    echo 'package = "pkg/hypr-dots"'
+    echo 'install = ["./install.sh", "configs"]'
+  } >"$temporary_file"
+  mv "$temporary_file" "$REGISTRATION"
 }
 
 show_diff() {
