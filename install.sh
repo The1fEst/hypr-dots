@@ -9,7 +9,6 @@ SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packagi
 SHELL_PACKAGE=$HOME/.cache/proscenio/package
 
 MANAGED=(
-  .config/code-flags.conf
   .config/fish/config.fish
   .config/fuzzel/fuzzel.ini
   .config/hypr/hyprland
@@ -47,6 +46,7 @@ SEEDED=(
 )
 
 RETIRED_PATHS=(
+  .config/code-flags.conf
   .config/systemd/user/hypr-dots-check.service
   .config/systemd/user/hypr-dots-check.timer
   .local/bin/hypr-dots-check
@@ -334,7 +334,7 @@ set_default_apps() {
   done
   gio mime x-scheme-handler/mailto org.mozilla.Thunderbird.desktop
   gio mime text/calendar org.gnome.Calendar.desktop
-  gio mime text/plain com.microsoft.VSCode.desktop
+  gio mime text/plain dev.zed.Zed.desktop
   for mime in image/jpeg image/png image/gif image/webp image/tiff image/bmp; do
     gio mime "$mime" satty.desktop
   done

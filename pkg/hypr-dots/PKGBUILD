@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=7
+pkgrel=8
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -71,7 +71,6 @@ depends=(
   ttf-twemoji
   ufw
   upower
-  visual-studio-code-bin
   vlc
   wf-recorder
   wget
@@ -88,4 +87,5 @@ depends=(
   xdg-user-dirs
   xdg-utils
   ydotool
+  zed
 )
