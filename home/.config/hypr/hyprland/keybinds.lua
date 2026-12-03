@@ -50,7 +50,7 @@ hl.bind("CTRL + SUPER + ALT + T", hl.dsp.global("proscenio:wallpaperSelectorRand
 hl.bind("CTRL + SUPER + SHIFT + D", hl.dsp.global("proscenio:toggleLightDark"),
     { description = "Shell: Toggle light/dark mode" })
 hl.bind("CTRL + SUPER + T", hl.dsp.exec_cmd(shellIsAlive .." || proscenio switchwall"))
-hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd("killall ydotool; systemctl --user restart proscenio.service"),
+hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd("systemctl --user restart proscenio.service"),
     { description = "Shell: Restart widgets" })
 
 --##! Utilities

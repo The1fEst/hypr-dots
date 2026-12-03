@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=8
+pkgrel=9
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -50,6 +50,7 @@ depends=(
   libpulse
   libqalculate
   matugen
+  mayido
   mission-center
   networkmanager
   noto-fonts-cjk
@@ -86,6 +87,5 @@ depends=(
   xdg-desktop-portal-kde
   xdg-user-dirs
   xdg-utils
-  ydotool
   zed
 )

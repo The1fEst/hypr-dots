@@ -7,6 +7,8 @@ REGISTRATION=${XDG_STATE_HOME:-$HOME/.local/state}/proscenio/dotfiles.toml
 BACKUP=$STATE/backup/$(date +%Y%m%d-%H%M%S)
 SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packaging/PKGBUILD
 SHELL_PACKAGE=$HOME/.cache/proscenio/package
+MAYIDO_REPOSITORY=https://github.com/The1fEst/mayido.git
+MAYIDO_CHECKOUT=$HOME/.cache/mayido/source
 
 MANAGED=(
   .config/fish/config.fish
@@ -54,7 +56,10 @@ RETIRED_PATHS=(
   .local/state/hypr-dots/notified
 )
 
-RETIRED_UNIT=hypr-dots-check.timer
+RETIRED_UNITS=(
+  hypr-dots-check.timer
+  ydotool.service
+)
 
 UNITS=(
   cliphist-image.service
@@ -66,7 +71,7 @@ UNITS=(
 
 usage() {
   echo "usage: $0 [all|packages|configs|system|shell|update|diff]"
-  echo "  packages  paru, the proscenio package and the hypr-dots meta package"
+  echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package"
   echo "  configs   copies the configs in home/ into \$HOME, enables the session units and"
   echo "            registers this clone with the shell for updates"
   echo "  system    groups, services, default apps, GTK and Qt settings, fonts"
@@ -87,7 +92,7 @@ install_paru() {
 }
 
 install_depends() {
-  local depends provides name
+  local depends provides name missing
   local assumed=()
   mapfile -t depends < <(source "$1/PKGBUILD" && printf '%s\n' "${depends[@]}")
   mapfile -t provides < <(source "$1/PKGBUILD" && printf '%s\n' "${provides[@]}")
@@ -96,7 +101,10 @@ install_depends() {
       assumed+=(--assume-installed "$name")
     fi
   done
-  paru -S --needed --noconfirm --asdeps "${assumed[@]}" "${depends[@]}"
+  mapfile -t missing < <(pacman -T "${depends[@]}")
+  if ((${#missing[@]})); then
+    paru -S --needed --noconfirm --asdeps "${assumed[@]}" "${missing[@]}"
+  fi
 }
 
 build_pkgbuild() {
@@ -106,6 +114,21 @@ build_pkgbuild() {
 fetch_shell_pkgbuild() {
   mkdir -p "$SHELL_PACKAGE"
   curl -fsSL -o "$SHELL_PACKAGE/PKGBUILD" "$SHELL_PKGBUILD"
+}
+
+fetch_mayido() {
+  if [[ -d $MAYIDO_CHECKOUT/.git ]]; then
+    git -C "$MAYIDO_CHECKOUT" pull --ff-only
+  else
+    mkdir -p "$(dirname "$MAYIDO_CHECKOUT")"
+    git clone "$MAYIDO_REPOSITORY" "$MAYIDO_CHECKOUT"
+  fi
+}
+
+install_mayido() {
+  fetch_mayido
+  install_depends "$MAYIDO_CHECKOUT/packaging/arch"
+  build_pkgbuild "$MAYIDO_CHECKOUT/packaging/arch"
 }
 
 remove_fork_packages() {
@@ -125,6 +148,9 @@ is_meta_package_outdated() {
 
 update() {
   if is_meta_package_outdated; then
+    if ! pacman -Q mayido >/dev/null 2>&1; then
+      install_mayido
+    fi
     install_depends "$REPO/pkg/hypr-dots"
     build_pkgbuild "$REPO/pkg/hypr-dots"
   fi
@@ -136,6 +162,7 @@ packages() {
   fetch_shell_pkgbuild
   install_depends "$SHELL_PACKAGE"
   build_pkgbuild "$SHELL_PACKAGE"
+  install_mayido
   install_depends "$REPO/pkg/hypr-dots"
   remove_fork_packages
   build_pkgbuild "$REPO/pkg/hypr-dots"
@@ -230,10 +257,12 @@ enable_units() {
 }
 
 retire() {
-  local path
-  if systemctl --user cat "$RETIRED_UNIT" >/dev/null 2>&1; then
-    systemctl --user disable --now "$RETIRED_UNIT" >/dev/null 2>&1 || true
-  fi
+  local path unit
+  for unit in "${RETIRED_UNITS[@]}"; do
+    if systemctl --user cat "$unit" >/dev/null 2>&1; then
+      systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+    fi
+  done
   for path in "${RETIRED_PATHS[@]}"; do
     if [[ -e $HOME/$path || -L $HOME/$path ]]; then
       rm -f "$HOME/$path"
@@ -371,9 +400,9 @@ system() {
   if ! getent group i2c >/dev/null; then
     sudo groupadd i2c
   fi
-  sudo usermod -aG video,i2c,input "$(whoami)"
+  sudo usermod -aG video,i2c "$(whoami)"
   echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
-  systemctl --user enable --now ydotool
+  sudo systemctl enable --now mayidod.service
   sudo systemctl enable --now bluetooth
   if network_managed_elsewhere; then
     echo "another network manager is enabled, leaving NetworkManager alone"
