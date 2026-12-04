@@ -361,8 +361,6 @@ set_default_apps() {
   for mime in x-scheme-handler/http x-scheme-handler/https text/html; do
     gio mime "$mime" brave-origin.desktop
   done
-  gio mime x-scheme-handler/mailto org.mozilla.Thunderbird.desktop
-  gio mime text/calendar org.gnome.Calendar.desktop
   gio mime text/plain dev.zed.Zed.desktop
   for mime in image/jpeg image/png image/gif image/webp image/tiff image/bmp; do
     gio mime "$mime" satty.desktop

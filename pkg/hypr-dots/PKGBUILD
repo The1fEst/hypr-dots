@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=9
+pkgrel=10
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -23,6 +23,7 @@ depends=(
   ddcutil
   dolphin
   efibootmgr
+  evolution-data-server
   eza
   ffmpeg
   ffmpegthumbs
@@ -32,7 +33,6 @@ depends=(
   geoclue
   git
   glib2
-  gnome-calendar
   gnome-keyring
   go-yq
   grim
@@ -65,7 +65,6 @@ depends=(
   satty
   slurp
   starship
-  thunderbird
   ttf-jetbrains-mono-nerd
   ttf-material-symbols-variable-git
   ttf-readex-pro
