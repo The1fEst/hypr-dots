@@ -1,5 +1,4 @@
 border_colors = {
-    active          = "{{colors.outline_variant.default.hex_stripped}}",
     inactive        = "{{colors.surface_container_low.default.hex_stripped}}",
     outline         = "{{colors.outline.default.hex_stripped}}",
     outline_variant = "{{colors.outline_variant.default.hex_stripped}}",
@@ -11,8 +10,8 @@ border_colors = {
 hl.config({
     general = {
         col = {
-            active_border   = "rgba(" .. border_colors.active .. "77)",
-            inactive_border = "rgba(" .. border_colors.inactive .. "33)",
+            active_border   = "rgba(" .. border_colors.primary .. "FF)",
+            inactive_border = "rgba(" .. border_colors.inactive .. "E6)",
         },
     },
     misc = {

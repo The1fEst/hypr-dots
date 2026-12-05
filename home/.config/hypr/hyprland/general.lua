@@ -51,11 +51,11 @@ hl.config({
 	},
 	general = {
 		-- Gaps and border
-		gaps_in = 4,
+		gaps_in = 2,
 		gaps_out = 4,
 		gaps_workspaces = 50,
 
-		border_size = 1,
+		border_size = 3,
 
 		col = {
 			active_border = "rgba(0DB7D455)",
@@ -76,15 +76,15 @@ hl.config({
 		-- 2 = circle, higher = squircle, 4 = very obvious squircle
 		-- Fuck clearly visible squircles. 100% Apple brainrot.
 		rounding_power = 2,
-		rounding = 28,
+		rounding = 10,
 
 		blur = {
-			enabled = true,
+			enabled = false,
 			xray = false,
 			special = false,
 			new_optimizations = true,
-			size = 3,
-			passes = 3,
+			size = 4,
+			passes = 4,
 			brightness = 1,
 			noise = 0.05,
 			contrast = 0.89,
@@ -97,15 +97,15 @@ hl.config({
 		},
 		shadow = {
 			enabled = true,
-			range = 20,
+			range = 25,
 			offset = { 0, 2 },
 			render_power = 4,
-			color = "rgba(00000020)",
+			color = "rgba(00000080)",
 		},
 		-- Dim
-		dim_inactive = true,
-		dim_strength = 0.05,
-		dim_special = 0.2,
+		dim_inactive = false,
+		dim_strength = 0.3,
+		dim_special = 0.9,
 	},
 	animations = {
 		enabled = true,
