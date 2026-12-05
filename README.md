@@ -8,6 +8,7 @@ shell, and an installer for the packages they need.
 | | |
 |---|---|
 | ![The proscenio sidebar](screenshots/sidebar.webp) | ![The proscenio overview](screenshots/overview.webp) |
+| ![Floating windows with title bars, in dark mode](screenshots/floating-dark.webp) | ![Floating windows with title bars, in light mode](screenshots/floating-light.webp) |
 
 ## Install
 
