@@ -12,10 +12,13 @@ shell, and an installer for the packages they need.
 ## Install
 
 ```bash
+sudo pacman -Syu git
+git clone https://github.com/The1fEst/hypr-dots.git
+cd hypr-dots
 ./install.sh
 ```
 
-runs every step in order. Each step also runs on its own, and running one again is safe:
+`./install.sh` runs every step in order. Each step also runs on its own, and running one again is safe:
 
 | Command | What it does |
 |---|---|
