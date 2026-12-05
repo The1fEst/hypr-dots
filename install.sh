@@ -44,6 +44,8 @@ SEEDED=(
   .config/hypr/hypridle.conf
   .config/hypr/settings/hyprlock.conf
   .config/kdeglobals
+  .local/share/dolphin/view_properties/global/.directory
+  .local/share/kxmlgui5/dolphin/dolphinui.rc
   .local/state/dolphinstaterc
 )
 

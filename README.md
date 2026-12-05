@@ -43,10 +43,13 @@ The shell's PKGBUILD is downloaded into `~/.cache/proscenio/package` and builds 
   colors matugen writes into `~/.config/hypr/hyprland/colors.lua` and
   `~/.config/hypr/hyprlock/colors.conf`.
 - **Seeded**: `~/.config/hypr/custom`, `hypridle.conf`, `~/.config/hypr/settings/hyprlock.conf`,
-  `fontconfig/fonts.conf`, `kdeglobals`, `dolphinrc`, `darklyrc` and
-  `~/.local/state/dolphinstaterc` are copied only when they do not exist yet, since the apps, the
+  `fontconfig/fonts.conf`, `kdeglobals`, `dolphinrc`, `darklyrc`,
+  `~/.local/share/dolphin/view_properties/global/.directory`, `~/.local/share/kxmlgui5/dolphin/dolphinui.rc`
+  and `~/.local/state/dolphinstaterc` are copied only when they do not exist yet, since the apps, the
   shell's settings and the machine's own Hyprland tweaks change them. `settings/hyprlock.conf` holds
   the lock screen clock's format, `$TIME12` until the shell's 12h/24h setting writes it.
+  `view_properties/global/.directory` makes Dolphin open folders in the details view, and `dolphinui.rc`
+  gives its toolbar back, forward, the location bar, search and the menu.
 
 A change made in `home/` reaches `$HOME` on the next `./install.sh configs`. A change made in
 `$HOME` shows in `./install.sh diff` and is overwritten by the next `configs`, after its backup.
