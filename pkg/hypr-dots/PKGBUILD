@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=10
+pkgrel=11
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -10,8 +10,6 @@ optdepends=(
   'mpvpaper: video wallpapers'
 )
 depends=(
-  adw-gtk-theme-git
-  bibata-cursor-theme-bin
   bluez
   bluez-utils
   brave-origin-bin
@@ -19,7 +17,6 @@ depends=(
   cliphist
   coreutils
   curl
-  darkly-bin
   ddcutil
   dolphin
   efibootmgr
@@ -37,7 +34,6 @@ depends=(
   go-yq
   grim
   hypridle
-  hyprland
   hyprlock
   hyprpicker
   hyprshot
@@ -49,13 +45,10 @@ depends=(
   libnotify
   libpulse
   libqalculate
-  matugen
   mayido
   mission-center
   networkmanager
   noto-fonts-cjk
-  otf-space-grotesk
-  papirus-icon-theme
   pavucontrol-qt
   pipewire-pulse
   plasma-integration
@@ -65,8 +58,6 @@ depends=(
   satty
   slurp
   starship
-  ttf-jetbrains-mono-nerd
-  ttf-material-symbols-variable-git
   ttf-readex-pro
   ttf-twemoji
   ufw

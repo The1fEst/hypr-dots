@@ -156,6 +156,7 @@ update() {
     install_depends "$REPO/pkg/hypr-dots"
     build_pkgbuild "$REPO/pkg/hypr-dots"
   fi
+  remove_google_sans_copies
   configs
 }
 
@@ -372,28 +373,14 @@ set_default_apps() {
   done
 }
 
-font_installed() {
-  fc-list : family | tr ',' '\n' | grep -qx "$1"
-}
-
-install_google_sans() {
-  font_installed "Google Sans" && return
-  local url=https://raw.githubusercontent.com/google/fonts/main/ofl/googlesans
-  local target=$HOME/.local/share/fonts/hypr-dots-google-sans
-  local file
-  mkdir -p "$target"
-  for file in 'GoogleSans[GRAD,opsz,wght].ttf' 'GoogleSans-Italic[GRAD,opsz,wght].ttf' 'OFL.txt'; do
-    curl -fgLo "$target/$file" "$url/$file"
+remove_google_sans_copies() {
+  local directory
+  [ -d /usr/share/fonts/proscenio ] || return 0
+  for directory in hypr-dots-google-sans hypr-dots-google-sans-flex; do
+    [ -d "$HOME/.local/share/fonts/$directory" ] || continue
+    rm -rf "$HOME/.local/share/fonts/$directory"
+    fc-cache -f
   done
-  fc-cache -f
-}
-
-install_google_sans_flex() {
-  font_installed "Google Sans Flex" && return
-  local target=$HOME/.local/share/fonts/hypr-dots-google-sans-flex
-  git clone --depth 1 --recurse-submodules https://github.com/end-4/google-sans-flex "$target"
-  rm -rf "$target/.git"
-  fc-cache -f
 }
 
 system() {
@@ -413,8 +400,7 @@ system() {
   gsettings set org.gnome.desktop.interface font-name 'Google Sans Medium 11 @opsz=11,wght=500'
   gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
   kwriteconfig6 --file kdeglobals --group KDE --key widgetStyle Darkly
-  install_google_sans
-  install_google_sans_flex
+  remove_google_sans_copies
 }
 
 shell() {

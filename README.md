@@ -25,8 +25,8 @@ cd hypr-dots
 |---|---|
 | `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD`, mayido from `packaging/arch` of its clone in `~/.cache/mayido/source`, and the `hypr-dots` meta package from `pkg/`, and removes the `illogical-impulse-*` packages it replaces |
 | `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units and registers the clone with the shell for updates |
-| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, then runs `configs` |
-| `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, and installs Google Sans and Google Sans Flex |
+| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, then runs `configs` |
+| `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, and does the same Google Sans removal |
 | `./install.sh shell` | makes fish the login shell, which kitty starts |
 | `./install.sh diff` | shows how the configs in `$HOME` differ from `home/` |
 
