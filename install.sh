@@ -18,7 +18,6 @@ MANAGED=(
   .config/hypr/hyprlock
   .config/hypr/hyprlock.conf
   .config/kitty
-  .config/matugen
   .config/starship.toml
   .config/systemd/user/cliphist-image.service
   .config/systemd/user/cliphist-text.service

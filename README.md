@@ -37,11 +37,11 @@ The shell's PKGBUILD is downloaded into `~/.cache/proscenio/package` and builds 
 
 `configs` copies two kinds of file:
 
-- **Managed**: Hyprland, hyprlock, fish, kitty, starship, fuzzel, wlogout, matugen, the
+- **Managed**: Hyprland, hyprlock, fish, kitty, starship, fuzzel, wlogout, the
   Hyprland portal choice and the session's systemd user units. A copy in `$HOME`
   that differs from `home/` is saved under `~/.local/state/hypr-dots/backup/<time>/` first, then
   replaced. Directories are mirrored, so a file removed from `home/` goes from `$HOME` too, except the
-  colors matugen writes into `~/.config/hypr/hyprland/colors.lua` and
+  colors the shell writes into `~/.config/hypr/hyprland/colors.lua` and
   `~/.config/hypr/hyprlock/colors.conf`.
 - **Seeded**: `~/.config/hypr/custom`, `hypridle.conf`, `~/.config/hypr/settings/hyprlock.conf`,
   `fontconfig/fonts.conf`, `kdeglobals`, `dolphinrc`, `darklyrc`,
@@ -111,5 +111,5 @@ path and the installed commit. `./install.sh update` does the package and config
 
 ## License
 
-GPL-3.0. Much of `home/.config/hypr` and of the matugen templates started in
+GPL-3.0. Much of `home/.config/hypr` started in
 [end-4/dots-hyprland](https://github.com/end-4/dots-hyprland).
