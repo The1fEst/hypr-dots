@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=13
+pkgrel=14
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -25,7 +25,6 @@ depends=(
   ffmpegthumbs
   fish
   fontconfig
-  fuzzel
   geoclue
   git
   glib2
@@ -34,7 +33,6 @@ depends=(
   hypridle
   hyprlock
   hyprpicker
-  hyprshot
   imagemagick
   jq
   kdialog
@@ -67,8 +65,6 @@ depends=(
   wireguard-tools
   wireplumber
   wl-clipboard
-  wlogout
-  wtype
   xdg-desktop-portal
   xdg-desktop-portal-gtk
   xdg-desktop-portal-hyprland

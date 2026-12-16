@@ -17,7 +17,6 @@ OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:
 
 MANAGED=(
   .config/fish/config.fish
-  .config/fuzzel/fuzzel.ini
   .config/hypr/hyprland
   .config/hypr/hyprland.lua
   .config/hypr/hyprlock
@@ -27,7 +26,6 @@ MANAGED=(
   .config/systemd/user/hypridle.service
   .config/systemd/user/hyprland-session.target
   .config/systemd/user/proscenio.service
-  .config/wlogout
   .config/xdg-desktop-portal/hyprland-portals.conf
   .local/bin/xdg-open
 )
