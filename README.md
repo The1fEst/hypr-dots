@@ -52,6 +52,69 @@ In the clone, each step also runs on its own, and running one again is safe:
 The shell's PKGBUILD is downloaded into `~/.cache/proscenio/package` and builds `main` of
 `The1fEst/proscenio`, the same way the shell's own Shell update button does.
 
+## Install Arch Linux with hypr-dots
+
+From the [Arch Linux ISO](https://archlinux.org/download/), started in UEFI mode and connected to the
+network, as root:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/The1fEst/hypr-dots/main/install-arch.sh && bash install-arch.sh
+```
+
+`install-arch.sh` asks everything first, shows what it erases and then works unattended. It clones `main`
+of this repository into `~/.local/share/hypr-dots` of the new user and runs `install.sh` from there.
+`HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the environment name another source. The log is
+`/var/log/install-arch.log`, on the ISO and in the new system.
+
+It installs to a whole disk, after its name is typed, or into the largest free space of a GPT disk,
+where it leaves the existing partitions as they are. Either needs 31 GiB plus the swap. The system beside
+it starts from the boot menu of the firmware, not from that of systemd-boot. If the installation into
+free space fails, it removes the two partitions it added.
+
+| Part | Setup |
+|---|---|
+| Partitions | a 1 GiB EFI system partition on `/efi`, and LUKS2 with btrfs |
+| Subvolumes | `@` on `/`, `@home`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file |
+| Boot | systemd-boot and a unified kernel image, `EFI/Linux/arch-linux.efi` |
+| Hibernation | works when the swap file holds the memory in use, with an NVIDIA card also its video memory |
+| Users | the user is in `wheel` and uses sudo with a password; root is locked |
+
+### What the encryption protects
+
+With a TPM 2, the disk opens with the TPM and the disk password together, so a copy of the disk cannot be
+attacked by guessing the password. The boot prompt calls the password a "LUKS2 token PIN" or
+"TPM2 PIN". Without a TPM 2, the password alone opens the disk, and its strength is what protects a
+stolen disk.
+
+The recovery key opens the disk in either case, without the password and the TPM. The installer shows it
+once; it belongs somewhere other than the machine. With a TPM, Ctrl+D at the password prompt leads to the
+prompt for the recovery key.
+
+- **Protected**: everything but the EFI system partition, the swap file and a hibernated session
+  included, while the machine is off or hibernated.
+- **Not protected while running or asleep**: after the disk is opened, its key is in memory until the
+  machine is off. The lock screen guards the session, not the key.
+- **Not protected without Secure Boot**: the EFI system partition is not encrypted. Someone with access to
+  the machine can replace the boot files with ones that record the password. The TPM does not notice
+  this, since the key is not bound to the boot files.
+
+Discards stay off: the SSD is not told which blocks are free, since that would show an attacker how full
+the disk is. To turn them on, edit `/etc/kernel/cmdline` and run `sudo mkinitcpio -P`: with a TPM, append
+`,discard` to the value of `rd.luks.options`, and without one, add `rd.luks.options=discard`.
+
+### Secure Boot
+
+When asked for, the installer creates keys with `sbctl` and signs the boot loader and the kernel image,
+which pacman hooks repeat after updates. If the firmware is in setup mode, it enrolls the keys together
+with Microsoft's. Otherwise two steps are left:
+
+1. Delete the Secure Boot keys in the firmware settings, which puts it into setup mode.
+2. Run `sudo sbctl enroll-keys --microsoft` in the new system, reboot and turn Secure Boot on in the
+   firmware if it is still off. If `sbctl` names immutable files, run `sudo chattr -i` on them first.
+
+The unsigned boot loader of another Linux on the machine stops starting once Secure Boot is on. New
+Secure Boot keys can make BitLocker ask for its recovery key at the next start of Windows.
+
 ## Configs
 
 `configs` copies two kinds of file:
