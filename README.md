@@ -56,49 +56,67 @@ From the [Arch Linux ISO](https://archlinux.org/download/), started in UEFI mode
 network, as root:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/The1fEst/hypr-dots/main/install-arch.sh && bash install-arch.sh
+curl -fsSLO https://raw.githubusercontent.com/The1fEst/hypr-dots/main/install-arch.sh && bash install-arch.sh --answers FILE
 ```
 
-`install-arch.sh` asks everything first, shows what it erases and then works unattended. It clones `main`
-of this repository into `~/.local/share/hypr-dots` of the new user and runs `install.sh` from there.
-`HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the environment name another source. The log is
-`/var/log/install-arch.log`, on the ISO and in the new system.
+`bash install-arch.sh --help` describes the answers file. With `--dry-run`, on any computer, the installer
+prints the commands of each step without running them.
 
-It installs to a whole disk, after its name is typed, or into the largest free space of a GPT disk,
-where it leaves the existing partitions as they are. Either needs 31 GiB plus the swap. The system beside
-it starts from the boot menu of the firmware, not from that of systemd-boot. If the installation into
-free space fails, it removes the two partitions it added.
+The installer reads `main` of this repository, clones it into `~/.local/share/hypr-dots` of the new user
+and runs `install.sh` from there. `HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the environment name another
+source. The log is `/var/log/install-arch.log`, on the ISO and in the new system.
+
+It installs to a whole disk or into the largest free space of a GPT disk, where it leaves the existing
+partitions as they are. Either needs 41 GiB, 31 GiB without a TPM 2. The system beside it starts from the
+boot menu of the firmware, not from that of systemd-boot. If the installation into free space fails, it
+removes the partitions it added.
 
 | Part | Setup |
 |---|---|
-| Partitions | a 1 GiB EFI system partition on `/efi`, and LUKS2 with btrfs |
-| Subvolumes | `@` on `/`, `@home`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file |
-| Boot | systemd-boot and a unified kernel image, `EFI/Linux/arch-linux.efi` |
+| EFI system partition | 1 GiB on `/efi`, with systemd-boot and a unified kernel image, `EFI/Linux/arch-linux.efi` |
+| System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 30 GiB at least |
+| Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
+| Login | the proscenio login screen on greetd |
 | Hibernation | works when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked |
 
+Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as another subvolume.
+
 ### What the encryption protects
 
-With a TPM 2, the disk opens with the TPM and the disk password together, so a copy of the disk cannot be
-attacked by guessing the password. The boot prompt calls the password a "LUKS2 token PIN" or
-"TPM2 PIN". Without a TPM 2, the password alone opens the disk, and its strength is what protects a
-stolen disk.
+With a TPM 2 the computer starts as far as the login screen without a question: the TPM opens the system
+partition. The password of the user logs in and, together with the TPM, opens the home. The TPM slows down
+guessing, and a disk taken out of the computer opens with neither.
 
-The recovery key opens the disk in either case, without the password and the TPM. The installer shows it
-once; it belongs somewhere other than the machine. With a TPM, Ctrl+D at the password prompt leads to the
-prompt for the recovery key.
+Without a TPM 2 every start asks for the disk password, and its strength is what protects a stolen disk.
 
-- **Protected**: everything but the EFI system partition, the swap file and a hibernated session
-  included, while the machine is off or hibernated.
-- **Not protected while running or asleep**: after the disk is opened, its key is in memory until the
-  machine is off. The lock screen guards the session, not the key.
-- **Not protected without Secure Boot**: the EFI system partition is not encrypted. Someone with access to
-  the machine can replace the boot files with ones that record the password. The TPM does not notice
-  this, since the key is not bound to the boot files.
+The recovery key opens both partitions without the password and the TPM: the system at its start, when the
+TPM refuses, and the home at the login screen. It belongs somewhere other than the computer.
+
+- **Protected**: the home, until its user logs in, and everything but the EFI system partition when the
+  disk is taken out.
+- **Protected with Secure Boot only**: the system partition of a stolen computer, with the programs, the
+  logs, the saved Wi-Fi passwords, the hash of the password and the swap file. Without Secure Boot a thief
+  can start something else that asks the TPM for its key, and can replace the boot files with ones that
+  record the password.
+- **Hibernated**: the swap file holds the memory, with the key of an open home in it, and opens with the
+  TPM alone. Shut the computer down or log out where that matters.
+- **Not protected while running or asleep**: the keys of the open partitions are in memory. The lock screen
+  guards the session, not the keys.
+
+The home is opened by `pam_proscenio_home.so` in `/etc/pam.d/greetd`, `/etc/pam.d/login` and
+`/etc/pam.d/passwd`, which also moves it to a new password. pacman keeps these edited files on an update
+and puts a changed packaged one beside them as `.pacnew`: keep the `pam_proscenio_home.so` lines when
+merging it, and remove them before removing proscenio.
+
+The system partition is pinned to its volume key by `fixate-volume-key=` in `/etc/kernel/cmdline`, so that
+the TPM opens nothing after someone has put another partition in its place. After `cryptsetup reencrypt`
+the value is another one.
 
 Discards stay off: the SSD is not told which blocks are free, since that would show an attacker how full
-the disk is. To turn them on, edit `/etc/kernel/cmdline` and run `sudo mkinitcpio -P`: with a TPM, append
-`,discard` to the value of `rd.luks.options`, and without one, add `rd.luks.options=discard`.
+the disk is. To turn them on for the system, edit `/etc/kernel/cmdline` and run `sudo mkinitcpio -P`: with
+a TPM, append `,discard` to the value of `rd.luks.options`, and without one, add
+`rd.luks.options=discard`.
 
 ### Secure Boot
 
@@ -109,6 +127,18 @@ with Microsoft's. Otherwise two steps are left:
 1. Delete the Secure Boot keys in the firmware settings, which puts it into setup mode.
 2. Run `sudo sbctl enroll-keys --microsoft` in the new system, reboot and turn Secure Boot on in the
    firmware if it is still off. If `sbctl` names immutable files, run `sudo chattr -i` on them first.
+
+With a TPM 2, `secure-boot-binding.service` then binds the key of the system partition to PCR 7, the state
+of Secure Boot, at the first start with Secure Boot on. From then on the TPM refuses the key when Secure
+Boot is off or its keys change, and the start asks for the recovery key. After a wanted change, such as an
+update of the firmware or of its list of revoked boot loaders, bind it again with the recovery key:
+
+```bash
+sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --tpm2-public-key= --tpm2-pcrlock= \
+  --wipe-slot=tpm2 "$(sudo cryptsetup status cryptroot | awk '$1 == "device:" { print $2 }')"
+```
+
+The same command binds it when Secure Boot was not chosen in the installer and is turned on later.
 
 The unsigned boot loader of another Linux on the machine stops starting once Secure Boot is on. New
 Secure Boot keys can make BitLocker ask for its recovery key at the next start of Windows.

@@ -1,0 +1,705 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPOSITORY_URL=${HYPR_DOTS_URL:-https://github.com/The1fEst/hypr-dots.git}
+REPOSITORY_BRANCH=${HYPR_DOTS_BRANCH:-main}
+INSTALLER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+TARGET=/mnt
+SYSTEM_MAPPING=cryptroot
+LOG=/var/log/install-arch.log
+TABLE_BACKUP=/run/install-arch-partition-table.dump
+EFI_VARIABLES=/sys/firmware/efi/efivars
+NETWORK_CHECK_URL=http://ping.archlinux.org/nm-check.txt
+GIB=$((1024 * 1024 * 1024))
+MIB=$((1024 * 1024))
+ESP_GIB=1
+MIN_SYSTEM_GIB=30
+MIN_HOME_GIB=10
+ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+LUKS_TYPE=ca7d7ccb-63ed-4c53-861c-1742536059cc
+TEMPORARY_SUDO_RULE=/etc/sudoers.d/zz-install-arch
+KERNEL_IMAGE=/efi/EFI/Linux/arch-linux.efi
+BOOT_LOADER=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+BOOT_LOADER_COPIES=(/efi/EFI/systemd/systemd-bootx64.efi /efi/EFI/BOOT/BOOTX64.EFI)
+MOUNT_OPTIONS=noatime,compress=zstd
+HOME_MOUNT_OPTIONS=$MOUNT_OPTIONS,nodev,nosuid
+TPM_OPTIONS=(--tpm2-device=auto --tpm2-public-key= --tpm2-pcrlock=)
+STEPS=(
+  "Checking the computer:check_computer"
+  "Partitioning the disk:partition_disk"
+  "Encrypting the disk:encrypt_volumes"
+  "Creating the file systems:create_file_systems"
+  "Installing the base system:install_base_system"
+  "Configuring the system:configure_system"
+  "Installing the desktop, which builds packages and takes a while:install_desktop"
+  "Setting up the login:configure_login"
+  "Installing the boot loader:install_boot_loader"
+  "Setting up Secure Boot:configure_secure_boot"
+)
+
+source "$INSTALLER/answers.sh"
+source "$INSTALLER/computer.sh"
+
+STEP=
+FREE_START_SECTOR=0
+HAS_NEW_PARTITIONS=0
+ESP_UUID=
+NEW_PARTITION_UUIDS=()
+NOTES=()
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+start_step() {
+  STEP=$1
+  printf '\n==> %s\n' "$STEP"
+}
+
+reject() {
+  echo "$*"
+  return 1
+}
+
+check_computer() {
+  check_network
+  if [[ $USE_TPM == yes ]]; then
+    has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
+  fi
+}
+
+release_target() {
+  local attempt mapping
+  rm -f "$TARGET$TEMPORARY_SUDO_RULE"
+  if [[ -e $TARGET/swap/swapfile ]]; then
+    swapoff "$TARGET/swap/swapfile" 2>/dev/null
+  fi
+  if [[ -d $TARGET/etc/pacman.d/gnupg ]]; then
+    gpgconf --homedir "$TARGET/etc/pacman.d/gnupg" --kill all
+  fi
+  for attempt in {1..10}; do
+    if mountpoint -q "$TARGET"; then
+      umount -R "$TARGET" || sleep 1
+      continue
+    fi
+    for mapping in "$HOME_MAPPING" "$SYSTEM_MAPPING"; do
+      if [[ -e /dev/mapper/$mapping ]]; then
+        cryptsetup close "$mapping" || sleep 1
+      fi
+    done
+    if [[ ! -e /dev/mapper/$HOME_MAPPING && ! -e /dev/mapper/$SYSTEM_MAPPING ]]; then
+      return 0
+    fi
+  done
+  echo "$TARGET or an encrypted volume is still in use after $attempt attempts. A restart releases it."
+  return 1
+}
+
+find_boot_entries() {
+  efibootmgr --verbose | awk -v uuid="$ESP_UUID" '
+    /^Boot[0-9A-F][0-9A-F][0-9A-F][0-9A-F]/ && index(tolower($0), uuid) { print substr($0, 5, 4) }
+  '
+}
+
+delete_boot_entries() {
+  local number
+  for number in $(find_boot_entries); do
+    efibootmgr --quiet --bootnum "$number" --delete-bootnum
+  done
+}
+
+delete_new_partitions() {
+  local uuid number table
+  table=$(sfdisk --dump "$DISK") || return
+  for uuid in "${NEW_PARTITION_UUIDS[@]}"; do
+    number=$(awk -v uuid="uuid=$uuid," '
+      index(tolower($0), uuid) && match($1, /[0-9]+$/) { print substr($1, RSTART) }
+    ' <<<"$table")
+    if [[ -n $number ]]; then
+      sfdisk --delete "$DISK" "$number" || return
+    fi
+  done
+}
+
+finish() {
+  local status=$?
+  local note is_released
+  trap - EXIT
+  trap '' INT TERM HUP PIPE
+  set +e
+  unset USER_PASSWORD DISK_PASSWORD RECOVERY_KEY
+  is_released=1
+  if [[ -n ${HOME_MAPPING:-} ]]; then
+    release_target
+    is_released=$((!$?))
+  fi
+  if [[ -n $STEP && -n $ESP_UUID ]]; then
+    delete_boot_entries
+  fi
+  if [[ -n $STEP ]] && ((HAS_NEW_PARTITIONS)) && { ((!is_released)) || ! delete_new_partitions; }; then
+    echo "The ${#NEW_PARTITION_UUIDS[@]} new partitions on $DISK could not be deleted. Delete them after a restart:"
+    printf '  PARTUUID %s\n' "${NEW_PARTITION_UUIDS[@]}"
+  fi
+  if [[ -n $STEP ]]; then
+    printf '\n==> Failed\nThe installation failed at this step: %s\nThe log is %s.\n' "$STEP" "$LOG"
+    status=$((status ? status : 1))
+  else
+    status=0
+    printf '\n==> Finished\n'
+    print_outcome
+    for note in "${NOTES[@]}"; do
+      printf '\n%s\n' "$note"
+    done
+  fi
+  exec >&"$ORIGINAL_STDOUT" 2>&"$ORIGINAL_STDERR"
+  timeout 5 tail --pid="$LOG_WRITER_PID" -f /dev/null
+  exit "$status"
+}
+
+print_outcome() {
+  echo "Arch Linux with hypr-dots is installed. Remove the installation medium and restart."
+  echo
+  if [[ $USE_TPM == yes ]]; then
+    echo "The computer starts as far as the login screen without a question. The password of $USER_NAME logs in"
+    echo "and opens the encrypted home."
+    echo "The recovery key opens the home at the login screen when the TPM cannot, and the system at its start."
+  else
+    echo "Every start asks for the disk password, then the login screen asks for the password of $USER_NAME."
+    echo "The recovery key works in place of the disk password."
+  fi
+  echo "Keep the recovery key somewhere other than this machine."
+  if [[ $DISK_SPACE == free ]]; then
+    echo "The other system is not in the boot menu of this one, start it from the boot menu of the firmware."
+  fi
+}
+
+wait_for_partitions() {
+  local uuid
+  udevadm settle
+  for uuid in "${NEW_PARTITION_UUIDS[@]}"; do
+    [[ -b /dev/disk/by-partuuid/$uuid ]] || fail "The new partitions did not appear."
+  done
+}
+
+partition_disk() {
+  local original_table new_table system_size
+  local start_sector=$FREE_START_SECTOR
+  local esp_sector_count=$((ESP_GIB * GIB / SECTOR_SIZE))
+  local system_sector_count=$((SPACE_BYTES / SECTOR_SIZE - esp_sector_count))
+  local home_sector_count
+  ESP_UUID=$(uuidgen)
+  SYSTEM_UUID=$(uuidgen)
+  HOME_UUID=$(uuidgen)
+  ESP_PARTITION=/dev/disk/by-partuuid/$ESP_UUID
+  SYSTEM_PARTITION=/dev/disk/by-partuuid/$SYSTEM_UUID
+  HOME_PARTITION=/dev/disk/by-partuuid/$HOME_UUID
+  NEW_PARTITION_UUIDS=("$ESP_UUID" "$SYSTEM_UUID")
+  if [[ $USE_TPM == yes ]]; then
+    NEW_PARTITION_UUIDS+=("$HOME_UUID")
+    system_size=", size=${SYSTEM_GIB}GiB"
+    home_sector_count=$((system_sector_count - SYSTEM_GIB * GIB / SECTOR_SIZE))
+    system_sector_count=$((SYSTEM_GIB * GIB / SECTOR_SIZE))
+  fi
+  if [[ $DISK_SPACE == whole ]]; then
+    {
+      echo "label: gpt"
+      echo "size=${ESP_GIB}GiB, type=$ESP_TYPE, uuid=$ESP_UUID, name=\"ESP\""
+      echo "type=$LUKS_TYPE, uuid=$SYSTEM_UUID, name=\"System\"${system_size:-}"
+      if [[ $USE_TPM == yes ]]; then
+        echo "type=$LUKS_TYPE, uuid=$HOME_UUID, name=\"Home\""
+      fi
+    } | sfdisk --wipe always --wipe-partitions always "$DISK"
+    wait_for_partitions
+    return
+  fi
+
+  original_table=$(read_partition_table "$DISK")
+  echo "$original_table" >"$TABLE_BACKUP"
+  [[ $(measure_free_space "$DISK") == "$FREE_START_SECTOR $SPACE_BYTES" ]] ||
+    fail "The partition table changed since the check, nothing was written."
+  HAS_NEW_PARTITIONS=1
+  {
+    echo "start=$start_sector, size=$esp_sector_count, type=$ESP_TYPE, uuid=$ESP_UUID, name=\"ESP\""
+    start_sector=$((start_sector + esp_sector_count))
+    echo "start=$start_sector, size=$system_sector_count, type=$LUKS_TYPE, uuid=$SYSTEM_UUID, name=\"System\""
+    start_sector=$((start_sector + system_sector_count))
+    if [[ $USE_TPM == yes ]]; then
+      echo "start=$start_sector, size=$home_sector_count, type=$LUKS_TYPE, uuid=$HOME_UUID, name=\"Home\""
+    fi
+  } | sfdisk --append --wipe never --wipe-partitions always "$DISK"
+  new_table=$(read_partition_table "$DISK")
+  if ! has_only_new_partitions "$original_table" "$new_table"; then
+    HAS_NEW_PARTITIONS=0
+    fail "The partition table does not match what was expected. Nothing was formatted." \
+      "To restore it: sfdisk $DISK < $TABLE_BACKUP"
+  fi
+  wait_for_partitions
+}
+
+can_open_volume() {
+  # cryptsetup otherwise lets the TPM open the volume, whatever the key is.
+  printf '%s' "$2" | cryptsetup open --test-passphrase --disable-external-tokens --key-file=- "$1"
+}
+
+require_key() {
+  can_open_volume "$1" "$2" || fail "$3 does not open $1."
+}
+
+reject_key() {
+  if can_open_volume "$1" "$2"; then
+    fail "$3 opens $1."
+  fi
+}
+
+add_key() {
+  local partition=$1
+  local existing_key=$2
+  local new_key=$3
+  local slot=$4
+  printf '%s' "$existing_key" |
+    cryptsetup luksAddKey --batch-mode --pbkdf argon2id --key-file=- --new-key-slot "$slot" \
+      "$partition" <(printf '%s' "$new_key")
+}
+
+find_volume_key_id() {
+  local partition=$1
+  local mapping=$2
+  local key=$3
+  local directory id
+  directory=$(mktemp -d /run/install-arch.XXXXXX) || return
+  if printf '%s' "$key" | cryptsetup luksDump --batch-mode --dump-volume-key \
+    --volume-key-file "$directory/key" --key-file=- "$partition" >/dev/null; then
+    id=$(python3 -c '
+import hmac, sys
+print(hmac.new(sys.stdin.buffer.read(), sys.argv[1].encode(), "sha256").hexdigest())
+' "cryptsetup:$mapping:$(cryptsetup luksUUID "$partition")" <"$directory/key") || true
+  fi
+  rm -r "$directory"
+  [[ -n ${id:-} ]] && echo "$id"
+}
+
+open_with_tpm() {
+  systemd-cryptsetup attach "$1" "$2" - "luks,headless=true,$3"
+}
+
+encrypt_volume() {
+  local partition=$1
+  local mapping=$2
+  local opener=$3
+  local temporary_key volume_key_id
+  temporary_key=$(od -An -N32 -vtx1 /dev/urandom | tr -d ' \n')
+  printf '%s' "$temporary_key" |
+    cryptsetup luksFormat --batch-mode --type luks2 --pbkdf argon2id --key-slot 0 --key-file=- "$partition"
+
+  add_key "$partition" "$temporary_key" "$RECOVERY_KEY" 1
+  # systemd asks for a recovery key only when a token of this type names its slot.
+  echo '{"type":"systemd-recovery","keyslots":["1"]}' | cryptsetup token import --json-file=- "$partition"
+  require_key "$partition" "$RECOVERY_KEY" "The recovery key"
+
+  case $opener in
+    tpm)
+      PASSWORD=$temporary_key systemd-cryptenroll "${TPM_OPTIONS[@]}" "$partition"
+      volume_key_id=$(find_volume_key_id "$partition" "$mapping" "$temporary_key") ||
+        fail "The volume key of $partition could not be read."
+      # Without the pinned key, a volume of a thief in place of this one would start with Secure Boot
+      # intact, and the TPM would then hand the key of this volume to the system on it.
+      SYSTEM_OPTIONS=tpm2-device=auto,fixate-volume-key=$volume_key_id
+      open_with_tpm "$mapping" "$partition" "$SYSTEM_OPTIONS"
+      ;;
+    tpm-and-password)
+      PASSWORD=$temporary_key NEWPIN=$USER_PASSWORD systemd-cryptenroll "${TPM_OPTIONS[@]}" \
+        --tpm2-with-pin=yes "$partition"
+      PIN=$USER_PASSWORD open_with_tpm "$mapping" "$partition" tpm2-device=auto
+      ;;
+    password)
+      add_key "$partition" "$temporary_key" "$DISK_PASSWORD" 2
+      printf '%s' "$DISK_PASSWORD" | cryptsetup open --key-file=- "$partition" "$mapping"
+      ;;
+  esac
+
+  systemd-cryptenroll --wipe-slot=0 "$partition"
+  reject_key "$partition" "$temporary_key" "The temporary key"
+  if [[ $opener != password ]]; then
+    reject_key "$partition" "$USER_PASSWORD" "The password, without the TPM,"
+  fi
+}
+
+encrypt_volumes() {
+  if [[ $USE_TPM == no ]]; then
+    encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" password
+    return
+  fi
+  encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" tpm
+  encrypt_volume "$HOME_PARTITION" "$HOME_MAPPING" tpm-and-password
+}
+
+create_file_systems() {
+  local entry
+  local device=/dev/mapper/$SYSTEM_MAPPING
+  SUBVOLUMES=(@:/ @log:/var/log @pkg:/var/cache/pacman/pkg)
+  if ((SWAP_GIB)); then
+    SUBVOLUMES+=(@swap:/swap)
+  fi
+  if [[ $USE_TPM == no ]]; then
+    SUBVOLUMES+=(@home:/home)
+  fi
+  mkfs.fat -F 32 -n ESP "$ESP_PARTITION"
+  mkfs.btrfs --force "$device"
+  mount "$device" "$TARGET"
+  for entry in "${SUBVOLUMES[@]}"; do
+    btrfs subvolume create "$TARGET/${entry%%:*}"
+  done
+  umount "$TARGET"
+  for entry in "${SUBVOLUMES[@]}"; do
+    mount --mkdir -o "$MOUNT_OPTIONS,subvol=/${entry%%:*}" "$device" "$TARGET${entry#*:}"
+  done
+  mount --mkdir -o umask=0077 "$ESP_PARTITION" "$TARGET/efi"
+  if [[ $USE_TPM == yes ]]; then
+    mkfs.btrfs --force "/dev/mapper/$HOME_MAPPING"
+    mount --mkdir -o "$HOME_MOUNT_OPTIONS" "/dev/mapper/$HOME_MAPPING" "$HOME_DIRECTORY"
+  fi
+  if ((SWAP_GIB)); then
+    btrfs filesystem mkswapfile --size "${SWAP_GIB}g" "$TARGET/swap/swapfile"
+    swapon "$TARGET/swap/swapfile"
+  fi
+}
+
+configure_boot_image() {
+  local hooks="base systemd keyboard autodetect microcode modconf kms sd-vconsole block sd-encrypt filesystems"
+  local modules=
+  local volume_uuid options
+  if [[ " $VIDEO_DRIVERS " == *" nvidia "* ]]; then
+    modules="nvidia nvidia_modeset nvidia_uvm nvidia_drm"
+  fi
+  if [[ $VIDEO_DRIVERS == nvidia ]]; then
+    hooks=${hooks/ kms/}
+  fi
+  mkdir -p "$TARGET"/etc/{kernel,mkinitcpio.conf.d,mkinitcpio.d} "$(dirname "$TARGET$KERNEL_IMAGE")"
+  printf 'MODULES=(%s)\nHOOKS=(%s)\n' "$modules" "$hooks" >"$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
+  cat >"$TARGET/etc/mkinitcpio.d/linux.preset" <<PRESET
+ALL_kver="/boot/vmlinuz-linux"
+PRESETS=('default')
+default_uki="$KERNEL_IMAGE"
+PRESET
+  cat >"$TARGET/etc/vconsole.conf" <<CONSOLE
+KEYMAP=$KEYMAP
+XKBLAYOUT=$KEYBOARD_LAYOUTS
+XKBVARIANT=$KEYBOARD_VARIANTS
+CONSOLE
+  volume_uuid=$(cryptsetup luksUUID "$SYSTEM_PARTITION")
+  options="rd.luks.name=$volume_uuid=$SYSTEM_MAPPING"
+  if [[ $USE_TPM == yes ]]; then
+    options+=" rd.luks.options=$volume_uuid=$SYSTEM_OPTIONS"
+  fi
+  echo "$options root=/dev/mapper/$SYSTEM_MAPPING rootflags=subvol=/@ rw quiet" >"$TARGET/etc/kernel/cmdline"
+}
+
+install_base() {
+  local driver
+  local packages=(
+    base base-devel btrfs-progs dosfstools git greetd linux linux-firmware networkmanager sof-firmware
+    sudo tpm2-tss
+  )
+  case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
+    GenuineIntel) packages+=(intel-ucode) ;;
+    AuthenticAMD) packages+=(amd-ucode) ;;
+  esac
+  for driver in $VIDEO_DRIVERS; do
+    case $driver in
+      amd) packages+=(mesa vulkan-radeon) ;;
+      intel) packages+=(mesa vulkan-intel intel-media-driver) ;;
+      nvidia) packages+=(nvidia-open nvidia-utils libva-nvidia-driver) ;;
+      nouveau) packages+=(mesa vulkan-nouveau) ;;
+      virtual) packages+=(mesa vulkan-virtio) ;;
+    esac
+  done
+  if [[ $SECURE_BOOT == yes ]]; then
+    packages+=(sbctl)
+  fi
+  systemctl start pacman-init.service || true
+  pacman -Sy --needed --noconfirm archlinux-keyring
+  pacstrap -K "$TARGET" "${packages[@]}"
+}
+
+install_base_system() {
+  configure_boot_image
+  install_base
+}
+
+run_in_target() {
+  SYSTEMD_IN_CHROOT=1 arch-chroot "$TARGET" "$@"
+}
+
+run_as_user() {
+  # arch-chroot starts a PID namespace but mounts the /proc of the ISO, where no process finds itself.
+  arch-chroot "$TARGET" unshare --mount bash -c 'mount -t proc -o nosuid,nodev,noexec proc /proc && exec "$@"' bash \
+    setpriv --reuid "$USER_NAME" --regid "$USER_NAME" --init-groups \
+    env -i HOME="/home/$USER_NAME" USER="$USER_NAME" LOGNAME="$USER_NAME" SHELL=/bin/bash \
+    TERM="${TERM:-linux}" LANG=C.UTF-8 TMPDIR=/var/tmp SYSTEMD_IN_CHROOT=1 \
+    /bin/bash -lc 'cd && "$@"' bash "$@"
+}
+
+write_fstab() {
+  local entry file_system_uuid
+  file_system_uuid=$(blkid -s UUID -o value "/dev/mapper/$SYSTEM_MAPPING")
+  for entry in "${SUBVOLUMES[@]}"; do
+    echo "UUID=$file_system_uuid ${entry#*:} btrfs $MOUNT_OPTIONS,subvol=/${entry%%:*} 0 0"
+  done
+  echo "UUID=$(blkid -s UUID -o value "$ESP_PARTITION") /efi vfat umask=0077 0 2"
+  if [[ $USE_TPM == yes ]]; then
+    echo "/dev/mapper/$HOME_MAPPING /home/$USER_NAME btrfs noauto,$HOME_MOUNT_OPTIONS 0 0"
+  fi
+  if ((SWAP_GIB)); then
+    echo "/swap/swapfile none swap defaults 0 0"
+  fi
+}
+
+configure_system() {
+  write_fstab >"$TARGET/etc/fstab"
+  echo "$HOST_NAME" >"$TARGET/etc/hostname"
+  printf '%s UTF-8\n' en_US.UTF-8 "$LOCALE" | sort -u >>"$TARGET/etc/locale.gen"
+  echo "LANG=$LOCALE" >"$TARGET/etc/locale.conf"
+  run_in_target locale-gen
+  ln -sf "/usr/share/zoneinfo/$TIME_ZONE" "$TARGET/etc/localtime"
+
+  run_in_target useradd --no-create-home --groups wheel --shell /bin/bash "$USER_NAME"
+  mkdir -p "$HOME_DIRECTORY"
+  cp -rT "$TARGET/etc/skel" "$HOME_DIRECTORY"
+  run_in_target chown -R "$USER_NAME:$USER_NAME" "/home/$USER_NAME"
+  chmod 700 "$HOME_DIRECTORY"
+  printf '%s:%s\n' "$USER_NAME" "$USER_PASSWORD" | run_in_target chpasswd
+  unset USER_PASSWORD DISK_PASSWORD RECOVERY_KEY
+  run_in_target passwd --lock root
+  (umask 0337 && echo '%wheel ALL=(ALL:ALL) ALL' >"$TARGET/etc/sudoers.d/wheel")
+  run_in_target systemctl enable NetworkManager.service systemd-timesyncd.service systemd-boot-update.service
+}
+
+install_desktop() {
+  local clone=/home/$USER_NAME/.local/share/hypr-dots
+  local rule=$TARGET$TEMPORARY_SUDO_RULE
+  # sudo drops the variable otherwise, and systemctl would then talk to the systemd of the ISO, whose
+  # /run arch-chroot shares with the new system.
+  (umask 0337 && cat >"$rule") <<RULE
+Defaults:$USER_NAME env_keep += "SYSTEMD_IN_CHROOT"
+$USER_NAME ALL=(ALL:ALL) NOPASSWD: ALL
+RULE
+  run_as_user git clone --branch "$REPOSITORY_BRANCH" "$REPOSITORY_URL" "$clone"
+  # gsettings saves nothing without a session bus and still reports success.
+  run_as_user dbus-run-session -- "$clone/install.sh" all
+  run_as_user "$clone/install.sh" login
+  if [[ $KEYBOARD_LAYOUTS != us || -n $KEYBOARD_VARIANTS ]]; then
+    printf 'hl.config({ input = { %s = "%s" } })\n' kb_layout "$KEYBOARD_LAYOUTS" kb_variant "$KEYBOARD_VARIANTS" |
+      run_as_user tee .config/hypr/settings/keyboard.lua >/dev/null
+  fi
+  rm "$rule"
+  if [[ -e $rule ]] || run_as_user sudo -k -n true 2>/dev/null; then
+    fail "$USER_NAME can still use sudo without a password."
+  fi
+}
+
+add_home_to_pam() {
+  local file=$1
+  local expected_count=$2
+  local edited_text count
+  if grep -q pam_proscenio_home.so "$file"; then
+    return
+  fi
+  edited_text=$(awk '
+    function print_rule(group, control, module) { printf "%-10s %-12s %s\n", group, control, module }
+    $2 != "include" || $3 !~ /^system-(local-login|auth)$/ { print; next }
+    $1 == "auth" && $3 == "system-local-login" {
+      print_rule("auth", "requisite", "pam_faillock.so preauth")
+      print
+      print_rule("auth", "requisite", "pam_proscenio_home.so")
+      next
+    }
+    $1 == "session" && $3 == "system-local-login" {
+      print_rule("session", "requisite", "pam_proscenio_home.so")
+      print
+      print_rule("session", "requisite", "pam_proscenio_home.so")
+      next
+    }
+    { print }
+    $1 == "password" { print_rule("password", "optional", "pam_proscenio_home.so") }
+  ' "$file")
+  count=$(grep -c pam_proscenio_home.so <<<"$edited_text") || true
+  [[ $count == "$expected_count" ]] ||
+    fail "${file#"$TARGET"} does not have the lines to put pam_proscenio_home.so next to."
+  echo "$edited_text" >"$file"
+}
+
+configure_login() {
+  local unit
+  for unit in NetworkManager.service greetd.service; do
+    run_in_target systemctl is-enabled "$unit" || fail "$unit is not enabled."
+  done
+  if [[ $USE_TPM == yes ]]; then
+    configure_home
+  fi
+  echo "-password  optional     pam_oo7.so use_authtok" >>"$TARGET/etc/pam.d/passwd"
+}
+
+configure_home() {
+  require_file /usr/lib/security/pam_proscenio_home.so
+  mkdir -p "$TARGET/etc/proscenio/homes"
+  cryptsetup luksUUID "$HOME_PARTITION" >"$TARGET/etc/proscenio/homes/$USER_NAME"
+  add_home_to_pam "$TARGET/etc/pam.d/greetd" 3
+  add_home_to_pam "$TARGET/etc/pam.d/login" 4
+  add_home_to_pam "$TARGET/etc/pam.d/passwd" 1
+}
+
+require_file() {
+  [[ -s $TARGET$1 ]] || fail "$1 is missing."
+}
+
+install_boot_loader() {
+  local file
+  if [[ $SECURE_BOOT == yes ]]; then
+    run_in_target sbctl create-keys
+    run_in_target sbctl sign --save --output "$BOOT_LOADER.signed" "$BOOT_LOADER"
+  fi
+  run_in_target mkinitcpio -P
+  require_file "$KERNEL_IMAGE"
+  bootctl install --root="$TARGET" --esp-path=/efi --variables=yes
+  for file in "${BOOT_LOADER_COPIES[@]}"; do
+    require_file "$file"
+  done
+  if [[ -z $(find_boot_entries) ]]; then
+    NOTES+=("The firmware did not take a boot entry. If another system starts, choose $DISK in the firmware's boot menu.")
+  fi
+}
+
+are_boot_files_signed() {
+  local signed_count
+  local files=("$KERNEL_IMAGE" "${BOOT_LOADER_COPIES[@]}")
+  signed_count=$(SYSTEMD_ESP_PATH=/efi run_in_target sbctl verify --json "${files[@]}" |
+    grep -c '"is_signed": 1') || true
+  [[ $signed_count == "${#files[@]}" ]]
+}
+
+bind_system_to_secure_boot() {
+  local name=secure-boot-binding.service
+  # PCR 7 gets the value to bind to at the first start with Secure Boot on.
+  cat >"$TARGET/etc/systemd/system/$name" <<UNIT
+[Unit]
+Description=Bind the system volume to Secure Boot
+ConditionSecurity=uefi-secureboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-cryptenroll --unlock-tpm2-device=auto ${TPM_OPTIONS[*]} --tpm2-pcrs=7 --wipe-slot=tpm2 $SYSTEM_PARTITION
+ExecStartPost=/usr/bin/systemctl disable $name
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  run_in_target systemctl enable "$name"
+}
+
+configure_secure_boot() {
+  if [[ $SECURE_BOOT == no ]]; then
+    echo "Secure Boot is not set up."
+    return
+  fi
+  if ! are_boot_files_signed; then
+    NOTES+=("Secure Boot is not set up: not every boot file is signed. See: sudo sbctl verify")
+    return
+  fi
+  if [[ $USE_TPM == yes ]]; then
+    bind_system_to_secure_boot
+  fi
+  if is_in_setup_mode; then
+    chattr -i "$EFI_VARIABLES"/{PK,KEK,db}-* 2>/dev/null || true
+    if ! run_in_target sbctl enroll-keys --microsoft; then
+      NOTES+=("The firmware did not accept the Secure Boot keys, so Secure Boot is not set up.
+To try again, run in the new system: sudo sbctl enroll-keys --microsoft
+If it names immutable files, run sudo chattr -i on them first.")
+      return
+    fi
+    NOTES+=("Secure Boot: the keys are enrolled. If sudo sbctl status says it is off after the restart,
+turn it on in the firmware.")
+    return
+  fi
+  NOTES+=("Secure Boot is prepared, two steps are left:
+  1. In the firmware settings, delete the Secure Boot keys, which puts it into setup mode.
+  2. In the new system, run: sudo sbctl enroll-keys --microsoft
+     If it names immutable files, run sudo chattr -i on them first.
+     Then restart and turn Secure Boot on in the firmware if it is still off.")
+}
+
+add_wifi_note() {
+  local network_device
+  network_device=$({ ip route show default && ip -6 route show default; } |
+    awk '{ for (i = 1; i < NF; i++) if ($i == "dev") device = $(i + 1) } END { print device }') || true
+  if [[ -e /sys/class/net/$network_device/phy80211 ]]; then
+    NOTES+=("The new system does not know the Wi-Fi network yet, choose it in the desktop.")
+  fi
+}
+
+install_system() {
+  local answers_file=$1
+  local entry
+  exec {ORIGINAL_STDOUT}>&1 {ORIGINAL_STDERR}>&2
+  (umask 0077 && : >"$LOG")
+  exec > >(trap '' HUP TERM && exec tee -i "$LOG") 2>&1
+  LOG_WRITER_PID=$!
+  trap finish EXIT
+  trap '' HUP
+
+  start_step "Reading the answers"
+  read_answers "$answers_file"
+  exec </dev/null
+  check_answers
+  for entry in "${STEPS[@]}"; do
+    start_step "${entry%:*}"
+    "${entry##*:}"
+  done
+  STEP=
+  add_wifi_note
+  install -m 600 "$LOG" "$TARGET/var/log/install-arch.log" || true
+}
+
+main() {
+  local action=
+  local answers_file=
+  local is_dry_run=0
+  while (($#)); do
+    case $1 in
+      --help)
+        print_help
+        return
+        ;;
+      --describe | --check-network | --list-steps) action=${1#--} ;;
+      --dry-run) is_dry_run=1 ;;
+      --answers)
+        (($# > 1)) || fail "$1 needs a file."
+        answers_file=$2
+        shift
+        ;;
+      *) fail "$1 is not an option, see --help." ;;
+    esac
+    shift
+  done
+
+  if [[ $action == list-steps ]]; then
+    printf '%s\n' "${STEPS[@]%:*}"
+    return
+  fi
+  if ((is_dry_run)); then
+    source "$INSTALLER/dry-run.sh"
+  fi
+  check_machine
+  case $action in
+    describe) describe_computer ;;
+    check-network) check_network ;;
+    *)
+      [[ -n $answers_file ]] || fail "Name an answers file, see --help."
+      install_system "$answers_file"
+      ;;
+  esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

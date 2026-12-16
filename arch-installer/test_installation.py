@@ -1,0 +1,265 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+DIRECTORY = Path(__file__).resolve().parent
+RECOVERY_KEY = "-".join(["cbdefghi", "jklnrtuv"] * 4)
+GREETD_PAM = """#%PAM-1.0
+
+auth       required     pam_securetty.so
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+-auth      optional     pam_oo7.so
+-session   optional     pam_oo7.so auto_start
+"""
+LOGIN_PAM = """#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+"""
+PASSWD_PAM = """#%PAM-1.0
+auth\t\tinclude\t\tsystem-auth
+account\t\tinclude\t\tsystem-auth
+password\tinclude\t\tsystem-auth
+"""
+GPT_TABLE = """label: gpt
+label-id: 6A9E3C52-0000-4000-8000-000000000000
+device: disk.img
+unit: sectors
+first-lba: 2048
+last-lba: 4194270
+sector-size: 512
+
+disk.img1 : start=        2048, size=      409600, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=AAAAAAAA-0000-4000-8000-000000000001
+"""
+
+
+def run_bash(script: str, *arguments: str, **environment: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-c", f'source "{DIRECTORY}/installation.sh"\n{script}', "test", *arguments],
+        capture_output=True,
+        text=True,
+        env=os.environ | environment,
+        timeout=60,
+    )
+
+
+class AnswersTest(unittest.TestCase):
+    ACCEPTED_VALUES = [
+        ("is_user_name", "ann"),
+        ("is_host_name", "my-pc"),
+        ("is_size", "0"),
+        ("is_recovery_key", RECOVERY_KEY),
+        ("is_keyboard", "us,ru ,phonetic"),
+        ("is_keyboard", "us "),
+        ("is_password", "top secret ü"),
+        ("is_video_driver_list", "amd nvidia"),
+    ]
+    REJECTED_VALUES = [
+        ("is_user_name", "greeter"),
+        ("is_user_name", "Ann"),
+        ("is_host_name", "-pc"),
+        ("is_size", "010"),
+        ("is_size", "1; true"),
+        ("is_recovery_key", RECOVERY_KEY + "-"),
+        ("is_keyboard", "us,xx "),
+        ("is_keyboard", "us nothing"),
+        ("is_password", ""),
+        ("is_password", "a\tb"),
+        ("is_video_driver_list", "nvidia nouveau"),
+    ]
+
+    def test_validators(self) -> None:
+        for expected_code, cases in ((0, self.ACCEPTED_VALUES), (1, self.REJECTED_VALUES)):
+            for validator, value in cases:
+                with self.subTest(validator=validator, value=value):
+                    result = run_bash(f'{validator} "$1"', value)
+                    self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
+
+    def test_values_are_taken_literally(self) -> None:
+        with tempfile.NamedTemporaryFile("w") as file:
+            file.write("# a comment\n\nUSER_PASSWORD= a=b $(id) \"'\\ \nHOST_NAME=pc")
+            file.flush()
+            result = run_bash('read_answers "$1"; printf "%s|%s" "$USER_PASSWORD" "$HOST_NAME"', file.name)
+        self.assertEqual(result.stdout, " a=b $(id) \"'\\ |pc")
+
+    def test_unknown_name_is_refused(self) -> None:
+        with tempfile.NamedTemporaryFile("w") as file:
+            file.write("PATH=/tmp\n")
+            file.flush()
+            result = run_bash('read_answers "$1"', file.name)
+        self.assertEqual((result.returncode, result.stderr), (1, "The answers have an unknown name: PATH\n"))
+
+
+class PamTest(unittest.TestCase):
+    def edit(self, text: str, expected_count: int) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "service"
+            file.write_text(text)
+            script = 'add_home_to_pam "$1" "$2"; add_home_to_pam "$1" "$2"'
+            result = run_bash(script, str(file), str(expected_count))
+            return result.returncode, [" ".join(line.split()) for line in file.read_text().splitlines()]
+
+    def test_greetd(self) -> None:
+        code, lines = self.edit(GREETD_PAM, 3)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            lines[2:],
+            [
+                "auth required pam_securetty.so",
+                "auth requisite pam_nologin.so",
+                "auth requisite pam_faillock.so preauth",
+                "auth include system-local-login",
+                "auth requisite pam_proscenio_home.so",
+                "account include system-local-login",
+                "session requisite pam_proscenio_home.so",
+                "session include system-local-login",
+                "session requisite pam_proscenio_home.so",
+                "-auth optional pam_oo7.so",
+                "-session optional pam_oo7.so auto_start",
+            ],
+        )
+
+    def test_login_and_passwd(self) -> None:
+        self.assertEqual(self.edit(LOGIN_PAM, 4)[0], 0)
+        self.assertEqual(self.edit(LOGIN_PAM, 4)[1][-1], "password optional pam_proscenio_home.so")
+        code, lines = self.edit(PASSWD_PAM, 1)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            lines[-2:], ["password include system-auth", "password optional pam_proscenio_home.so"]
+        )
+        self.assertEqual(lines[1], "auth include system-auth")
+
+    def test_unexpected_file_is_left_alone(self) -> None:
+        text = "auth include something-else\n"
+        self.assertEqual(self.edit(text, 3), (1, [text.strip()]))
+
+
+class PartitionTest(unittest.TestCase):
+    SCRIPT = """
+read_disk_bytes() { stat -c %s "$1"; }
+read_sector_size() { echo 512; }
+wait_for_partitions() { :; }
+TABLE_BACKUP=$1.dump
+DISK=$1
+USE_TPM=$2
+DISK_SPACE=$3
+SYSTEM_GIB=1
+SECTOR_SIZE=512
+SPACE_BYTES=$(stat -c %s "$DISK")
+if [[ $DISK_SPACE == free ]]; then
+  read -r FREE_START_SECTOR SPACE_BYTES < <(measure_free_space "$DISK")
+fi
+partition_disk >&2
+sfdisk --dump "$DISK"
+echo ---
+delete_new_partitions >&2
+sfdisk --dump "$DISK"
+"""
+
+    def partition(self, use_tpm: str, disk_space: str) -> tuple[list[str], list[str]]:
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "disk.img"
+            with disk.open("wb") as file:
+                file.truncate(4 * 1024**3)
+            table = GPT_TABLE.replace("last-lba: 4194270", "last-lba: 8388574")
+            subprocess.run(["sfdisk", "--quiet", str(disk)], input=table, text=True, check=True)
+            result = run_bash(self.SCRIPT, str(disk), use_tpm, disk_space)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return tuple(
+                [line.partition(" : ")[2] for line in part.splitlines() if " : " in line]
+                for part in result.stdout.split("---\n")
+            )
+
+    def test_free_space_keeps_the_other_partition(self) -> None:
+        for use_tpm, names in (("yes", ["ESP", "System", "Home"]), ("no", ["ESP", "System"])):
+            with self.subTest(use_tpm=use_tpm):
+                new_table, restored_table = self.partition(use_tpm, "free")
+                self.assertEqual([line.rpartition("name=")[2].strip('"') for line in new_table[1:]], names)
+                self.assertEqual(restored_table, new_table[:1])
+
+    def test_whole_disk(self) -> None:
+        new_table, _ = self.partition("yes", "whole")
+        sizes = [int(line.partition("size=")[2].partition(",")[0]) * 512 for line in new_table]
+        self.assertEqual(sizes[:2], [1024**3, 1024**3])
+        self.assertEqual(len(sizes), 3)
+
+
+class VolumeKeyTest(unittest.TestCase):
+    UUID = "92a0a1fe-2b63-487a-80d9-59d8f4410bd5"
+    VOLUME_KEY = (
+        "4411eca7cd69cc75711146df4441deb0bd1e21a57a4f4352fdf5f04be3de92b1"
+        "4408e0cd1b951b631b5784ae12f865aa0a1b020c1c5c523fe91268d6822d6000"
+    )
+    # systemd-cryptsetup names this ID when fixate-volume-key= does not match it.
+    ID = "2f5c6110b7747e845fb8fa9526af64fef205eb22c7e79943dcac9ed679d760ec"
+
+    def test_id_is_the_one_of_systemd(self) -> None:
+        script = """
+cryptsetup() {
+  case $1 in
+    luksUUID) echo "$UUID" ;;
+    luksDump) python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$VOLUME_KEY" >"$5" ;;
+  esac
+}
+mktemp() { command mktemp -d; }
+find_volume_key_id partition cryptroot key
+"""
+        result = run_bash(script, UUID=self.UUID, VOLUME_KEY=self.VOLUME_KEY)
+        self.assertEqual(result.stdout, self.ID + "\n", result.stderr)
+
+
+class DryRunTest(unittest.TestCase):
+    PASSWORD = "top-secret-password"
+
+    def install_in_dry_run(self, use_tpm: str) -> subprocess.CompletedProcess:
+        disk = next(path.name for path in Path("/sys/block").iterdir() if (path / "device").exists())
+        overrides = f"""
+find_disks() {{ echo {disk}; }}
+read_disk_bytes() {{ echo $((200 * GIB)); }}
+check_network() {{ :; }}
+"""
+        answers = {
+            "DISK": disk,
+            "USE_TPM": use_tpm,
+            "SYSTEM_GIB": "100",
+            "USER_NAME": "ann",
+            "USER_PASSWORD": self.PASSWORD,
+            "RECOVERY_KEY": RECOVERY_KEY,
+            "VIDEO_DRIVERS": "virtual",
+            "SECURE_BOOT": "yes",
+        }
+        with tempfile.NamedTemporaryFile("w") as file:
+            file.writelines(f"{name}={value}\n" for name, value in answers.items())
+            file.flush()
+            script = f'source "{DIRECTORY}/dry-run.sh"\n{overrides}\ninstall_system "$1"'
+            return run_bash(script, file.name)
+
+    @unittest.skipUnless(
+        any((path / "device").exists() for path in Path("/sys/block").iterdir()), "needs a disk to name"
+    )
+    def test_prints_every_step_and_no_secret(self) -> None:
+        steps = run_bash('printf "%s\\n" "${STEPS[@]%:*}"').stdout.splitlines()
+        for use_tpm, volume_count in (("yes", 2), ("no", 1)):
+            with self.subTest(use_tpm=use_tpm):
+                result = self.install_in_dry_run(use_tpm)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                titles = [line[4:] for line in result.stdout.splitlines() if line.startswith("==> ")]
+                self.assertEqual(
+                    titles, ["Reading the answers", *steps, "Files the installer writes", "Finished"]
+                )
+                self.assertEqual(result.stdout.count("cryptsetup luksFormat"), volume_count)
+                self.assertNotIn(self.PASSWORD, result.stdout + result.stderr)
+                self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
+                self.assertNotIn("command not found", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

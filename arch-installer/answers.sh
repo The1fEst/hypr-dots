@@ -1,0 +1,217 @@
+SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
+PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
+KEYBOARD_LAYOUTS=us
+KEYBOARD_VARIANTS=
+KEYMAP=us
+LOCALE=en_US.UTF-8
+TIME_ZONE=UTC
+HOST_NAME=arch
+USER_NAME=
+USER_PASSWORD=
+USE_TPM=
+DISK_PASSWORD=
+DISK=
+DISK_SPACE=whole
+SYSTEM_GIB=
+SWAP_GIB=0
+VIDEO_DRIVERS=
+SECURE_BOOT=no
+RECOVERY_KEY=
+ANSWER_NAMES=(
+  KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD USE_TPM
+  DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB VIDEO_DRIVERS SECURE_BOOT RECOVERY_KEY
+)
+
+print_help() {
+  cat <<'HELP'
+usage: bash install-arch.sh --answers FILE [--dry-run]
+
+Installs Arch Linux with hypr-dots from the Arch Linux ISO, without any question.
+
+  --dry-run       prints the commands the installation would run, without running them
+
+The answers file has one NAME=value per line. The value is taken as it is, without quotes:
+
+  DISK                a disk such as vda
+  DISK_SPACE          whole, which erases the disk, or free for its largest free space [whole]
+  USE_TPM             yes: a system and a home partition, opened by the TPM 2 and the password
+                      no: one partition, opened by DISK_PASSWORD at every start
+  SYSTEM_GIB          the size of the system partition, with USE_TPM=yes only
+  SWAP_GIB            the size of the swap file on the system partition [0]
+  USER_NAME           the user
+  USER_PASSWORD       the password of the user, which opens the home too with USE_TPM=yes
+  DISK_PASSWORD       with USE_TPM=no only [USER_PASSWORD]
+  RECOVERY_KEY        eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens
+  KEYBOARD_LAYOUTS    XKB layouts in their order, such as us,ru; the login screen starts with the
+                      first one, so it needs the letters of the password [us]
+  KEYBOARD_VARIANTS   their variants, such as ,phonetic []
+  KEYMAP              the keymap of the console [us]
+  LOCALE              [en_US.UTF-8]
+  TIME_ZONE           [UTC]
+  HOST_NAME           [arch]
+  VIDEO_DRIVERS       one or more of amd intel nvidia nouveau virtual [detected]
+  SECURE_BOOT         yes or no [no]
+
+HYPR_DOTS_URL and HYPR_DOTS_BRANCH in the environment name another source of hypr-dots.
+HELP
+}
+
+is_keymap() {
+  localectl list-keymaps | grep -xF -- "$1" >/dev/null ||
+    reject "There is no such layout, localectl list-keymaps lists them."
+}
+
+is_keyboard() {
+  [[ $1 =~ ^[a-z]+(,[a-z]+)*\ [A-Za-z0-9_,-]*$ ]] || reject "Use XKB layouts such as us,ru." || return
+  awk -F '\t' -v layouts="${1% *}" -v variants="${1#* }" '
+    { has_layout[$1 ":" $2] = 1 }
+    END {
+      count = split(layouts, layout, ",")
+      split(variants, variant, ",")
+      for (i = 1; i <= count; i++) if (!(layout[i] ":" variant[i] in has_layout)) exit 1
+    }
+  ' "$INSTALLER/xkb-layouts.tsv" || reject "There is no such XKB layout or variant."
+}
+
+is_locale() {
+  grep -xF -- "$1 UTF-8" /usr/share/i18n/SUPPORTED >/dev/null ||
+    reject "Name a UTF-8 locale from /usr/share/i18n/SUPPORTED, such as de_DE.UTF-8."
+}
+
+is_time_zone() {
+  timedatectl list-timezones | grep -xF -- "$1" >/dev/null ||
+    reject "Name a zone such as Europe/Berlin, timedatectl list-timezones lists them."
+}
+
+is_host_name() {
+  [[ $1 =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] ||
+    reject "Use up to 63 lowercase letters, digits and inner hyphens."
+}
+
+list_account_names() {
+  { getent passwd && getent group; } | cut -d : -f 1
+  printf '%s\n' "${PACKAGE_ACCOUNTS[@]}"
+}
+
+is_user_name() {
+  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] ||
+    reject "Use up to 32 lowercase letters, digits, hyphens and underscores, starting with a letter or underscore." ||
+    return
+  if list_account_names | grep -xF -- "$1" >/dev/null; then
+    reject "The system uses that name itself."
+  fi
+}
+
+is_password() {
+  [[ -n $1 && $1 != *[[:cntrl:]]* ]] || reject "A password has at least one character and no control characters."
+}
+
+is_yes_or_no() {
+  [[ $1 == yes || $1 == no ]] || reject "Use yes or no."
+}
+
+is_disk_space() {
+  [[ $1 == whole || $1 == free ]] || reject "Use whole or free."
+}
+
+is_disk_name() {
+  [[ -n $1 && " ${DISKS[*]} " == *" $1 "* && $1 != *" "* ]] || reject "Use one of: ${DISKS[*]}"
+}
+
+is_size() {
+  [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] || reject "Use a whole number of GiB."
+}
+
+is_video_driver_list() {
+  local driver
+  local drivers
+  read -ra drivers <<<"$1"
+  ((${#drivers[@]})) || reject "Name at least one of: ${SUPPORTED_VIDEO_DRIVERS[*]}" || return
+  for driver in "${drivers[@]}"; do
+    [[ " ${SUPPORTED_VIDEO_DRIVERS[*]} " == *" $driver "* ]] ||
+      reject "Name one or more of these, separated by spaces: ${SUPPORTED_VIDEO_DRIVERS[*]}" || return
+  done
+  [[ " $1 " != *" nvidia "* || " $1 " != *" nouveau "* ]] ||
+    reject "Name nvidia or nouveau, the nvidia driver blocks nouveau."
+}
+
+is_recovery_key() {
+  [[ $1 =~ ^([cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}$ ]] ||
+    reject "Use eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens."
+}
+
+read_answers() {
+  local line name
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ -z $line || $line == '#'* ]]; then
+      continue
+    fi
+    name=${line%%=*}
+    [[ $line == *=* && " ${ANSWER_NAMES[*]} " == *" $name "* ]] || fail "The answers have an unknown name: $name"
+    printf -v "$name" %s "${line#*=}"
+  done <"$1"
+}
+
+check_answer() {
+  local name=$1
+  local validator=$2
+  local message
+  message=$("$validator" "${3-${!name}}") || fail "$name: $message"
+}
+
+require_space() {
+  local space_gib=$1
+  local minimum_gib=$2
+  if ((space_gib >= minimum_gib)); then
+    return
+  fi
+  if [[ $DISK_SPACE == free ]]; then
+    fail "DISK: $DISK needs $((minimum_gib + ESP_GIB)) GiB of free space in one piece and a GPT partition table."
+  fi
+  fail "DISK: $DISK needs $((minimum_gib + ESP_GIB)) GiB."
+}
+
+check_answers() {
+  local space_gib
+  mapfile -t DISKS < <(find_disks)
+  ((${#DISKS[@]})) ||
+    fail "No unused disk has $((MIN_SYSTEM_GIB + ESP_GIB)) GiB or more. LVM and RAID keep a disk in use until it is" \
+      "released with vgchange -an or mdadm --stop --scan."
+  DISK=${DISK#/dev/}
+  DISK_PASSWORD=${DISK_PASSWORD:-$USER_PASSWORD}
+  VIDEO_DRIVERS=$(xargs -n 1 <<<"${VIDEO_DRIVERS:-$(lspci -n | detect_video_drivers)}" | sort -u | xargs)
+  check_answer KEYBOARD_LAYOUTS is_keyboard "$KEYBOARD_LAYOUTS $KEYBOARD_VARIANTS"
+  check_answer KEYMAP is_keymap
+  check_answer LOCALE is_locale
+  check_answer TIME_ZONE is_time_zone
+  check_answer HOST_NAME is_host_name
+  check_answer USER_NAME is_user_name
+  check_answer USER_PASSWORD is_password
+  check_answer DISK_PASSWORD is_password
+  check_answer USE_TPM is_yes_or_no
+  check_answer DISK is_disk_name
+  check_answer DISK_SPACE is_disk_space
+  check_answer SWAP_GIB is_size
+  check_answer VIDEO_DRIVERS is_video_driver_list
+  check_answer SECURE_BOOT is_yes_or_no
+  check_answer RECOVERY_KEY is_recovery_key
+
+  DISK=/dev/$DISK
+  [[ ! -e /dev/mapper/home-$USER_NAME ]] || fail "/dev/mapper/home-$USER_NAME is in use. Close it, or restart the ISO."
+  HOME_MAPPING=home-$USER_NAME
+  HOME_DIRECTORY=$TARGET/home/$USER_NAME
+  SECTOR_SIZE=$(read_sector_size "$DISK")
+  SPACE_BYTES=$(read_disk_bytes "$DISK")
+  if [[ $DISK_SPACE == free ]]; then
+    read -r FREE_START_SECTOR SPACE_BYTES < <(measure_free_space "$DISK")
+  fi
+  space_gib=$((SPACE_BYTES / GIB - ESP_GIB))
+  if [[ $USE_TPM == no ]]; then
+    require_space "$space_gib" $((MIN_SYSTEM_GIB + SWAP_GIB))
+    return
+  fi
+  require_space "$space_gib" $((MIN_SYSTEM_GIB + SWAP_GIB + MIN_HOME_GIB))
+  check_answer SYSTEM_GIB is_size
+  ((SYSTEM_GIB >= MIN_SYSTEM_GIB + SWAP_GIB && SYSTEM_GIB <= space_gib - MIN_HOME_GIB)) ||
+    fail "SYSTEM_GIB: Use $((MIN_SYSTEM_GIB + SWAP_GIB)) to $((space_gib - MIN_HOME_GIB)) with $SWAP_GIB GiB of swap."
+}
