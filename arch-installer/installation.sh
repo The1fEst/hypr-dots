@@ -7,6 +7,7 @@ INSTALLER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 TARGET=/mnt
 SYSTEM_MAPPING=cryptroot
 LOG=/var/log/install-arch.log
+PID_FILE=/run/install-arch.pid
 TABLE_BACKUP=/run/install-arch-partition-table.dump
 EFI_VARIABLES=/sys/firmware/efi/efivars
 NETWORK_CHECK_URL=http://ping.archlinux.org/nm-check.txt
@@ -63,6 +64,7 @@ reject() {
 }
 
 check_computer() {
+  echo $$ >"$PID_FILE"
   check_network
   if [[ $USE_TPM == yes ]]; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
@@ -71,7 +73,7 @@ check_computer() {
 
 release_target() {
   local attempt mapping
-  rm -f "$TARGET$TEMPORARY_SUDO_RULE"
+  rm -f "$PID_FILE" "$TARGET$TEMPORARY_SUDO_RULE"
   if [[ -e $TARGET/swap/swapfile ]]; then
     swapoff "$TARGET/swap/swapfile" 2>/dev/null
   fi

@@ -16,6 +16,9 @@ check_machine() {
   [[ -d /run/archiso ]] || fail "Run this from the Arch Linux ISO, it does not touch an installed system."
   [[ -d $EFI_VARIABLES && $(</sys/firmware/efi/fw_platform_size) == 64 ]] ||
     fail "Start the ISO in 64-bit UEFI mode, this machine started it another way."
+  if [[ -e $PID_FILE ]] && kill -0 "$(<"$PID_FILE")" 2>/dev/null; then
+    fail "An installation is running already. To watch it: tail -f $LOG"
+  fi
   if mountpoint -q "$TARGET" || [[ -e /dev/mapper/$SYSTEM_MAPPING ]]; then
     fail "$TARGET or /dev/mapper/$SYSTEM_MAPPING is in use. Unmount and close it, or restart the ISO."
   fi

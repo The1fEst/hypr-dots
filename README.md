@@ -56,15 +56,24 @@ From the [Arch Linux ISO](https://archlinux.org/download/), started in UEFI mode
 network, as root:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/The1fEst/hypr-dots/main/install-arch.sh && bash install-arch.sh --answers FILE
+curl -fsSLO https://raw.githubusercontent.com/The1fEst/hypr-dots/main/install-arch.sh && bash install-arch.sh
 ```
 
-`bash install-arch.sh --help` describes the answers file. With `--dry-run`, on any computer, the installer
-prints the commands of each step without running them.
+A menu lists everything that can be chosen, with a value filled in wherever there is a sensible one. Only
+the disk and the user are required. `/` searches the keyboard layouts, languages, time zones and drivers;
+time zones are also found by their offset, such as `+5`. Nothing is written before the recovery key and
+the summary are confirmed, the summary with the name of the disk to erase or with `yes` for free space.
+
+| Option | What it does |
+|---|---|
+| `--dry-run` | shows the whole menu on any Arch Linux computer with `python-textual`, then prints the commands of each step without running them |
+| `--ascii` | draws the menu without line and block characters |
+| `--answers FILE` | installs without the menu; `--help` describes the file |
 
 The installer reads `main` of this repository, clones it into `~/.local/share/hypr-dots` of the new user
 and runs `install.sh` from there. `HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the environment name another
-source. The log is `/var/log/install-arch.log`, on the ISO and in the new system.
+source. The log is `/var/log/install-arch.log`, on the ISO and in the new system. An installation
+from the menu goes on when the connection to the terminal is lost.
 
 It installs to a whole disk or into the largest free space of a GPT disk, where it leaves the existing
 partitions as they are. Either needs 41 GiB, 31 GiB without a TPM 2. The system beside it starts from the
@@ -74,7 +83,7 @@ removes the partitions it added.
 | Part | Setup |
 |---|---|
 | EFI system partition | 1 GiB on `/efi`, with systemd-boot and a unified kernel image, `EFI/Linux/arch-linux.efi` |
-| System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 30 GiB at least |
+| System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
 | Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
 | Login | the proscenio login screen on greetd |
 | Hibernation | works when the swap file holds the memory in use, with an NVIDIA card also its video memory |
@@ -88,10 +97,12 @@ With a TPM 2 the computer starts as far as the login screen without a question: 
 partition. The password of the user logs in and, together with the TPM, opens the home. The TPM slows down
 guessing, and a disk taken out of the computer opens with neither.
 
-Without a TPM 2 every start asks for the disk password, and its strength is what protects a stolen disk.
+Without a TPM 2 every start asks for the disk password, which is the password of the user unless another
+one is set, and its strength is what protects a stolen disk.
 
 The recovery key opens both partitions without the password and the TPM: the system at its start, when the
-TPM refuses, and the home at the login screen. It belongs somewhere other than the computer.
+TPM refuses, and the home at the login screen. It cannot be shown after the installation, so write it
+down and keep it away from the computer.
 
 - **Protected**: the home, until its user logs in, and everything but the EFI system partition when the
   disk is taken out.

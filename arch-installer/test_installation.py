@@ -71,6 +71,7 @@ class AnswersTest(unittest.TestCase):
         ("is_recovery_key", RECOVERY_KEY + "-"),
         ("is_keyboard", "us,xx "),
         ("is_keyboard", "us nothing"),
+        ("is_keyboard", "us,de,fr,ru,it "),
         ("is_password", ""),
         ("is_password", "a\tb"),
         ("is_video_driver_list", "nvidia nouveau"),

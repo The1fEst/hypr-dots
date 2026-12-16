@@ -36,4 +36,10 @@ if [[ ! -d $INSTALLER ]]; then
   download_installer || fail "The installer could not be read from branch $HYPR_DOTS_BRANCH of $HYPR_DOTS_URL."
 fi
 
-bash "$INSTALLER/installation.sh" "$@"
+if [[ $OPTIONS == *" --help "* || $OPTIONS == *" --answers "* ]]; then
+  bash "$INSTALLER/installation.sh" "$@"
+else
+  python3 -c 'import textual' 2>/dev/null ||
+    fail "The menu needs python-textual, which the Arch Linux ISO has. --answers works without it."
+  python3 -B "$INSTALLER/menu.py" "$@"
+fi

@@ -24,11 +24,16 @@ ANSWER_NAMES=(
 
 print_help() {
   cat <<'HELP'
-usage: bash install-arch.sh --answers FILE [--dry-run]
+usage: bash install-arch.sh [--dry-run] [--ascii]
+       bash install-arch.sh --answers FILE [--dry-run]
 
-Installs Arch Linux with hypr-dots from the Arch Linux ISO, without any question.
+Installs Arch Linux with hypr-dots from the Arch Linux ISO. Without --answers a menu asks for
+everything first.
 
-  --dry-run       prints the commands the installation would run, without running them
+  --dry-run       shows the whole menu on any Arch Linux computer and then the commands that the
+                  installation would run, without running them
+  --ascii         draws the menu without line and block characters
+  --answers FILE  installs without a menu and without any question
 
 The answers file has one NAME=value per line. The value is taken as it is, without quotes:
 
@@ -67,10 +72,11 @@ is_keyboard() {
     { has_layout[$1 ":" $2] = 1 }
     END {
       count = split(layouts, layout, ",")
+      if (count > 4) exit 1
       split(variants, variant, ",")
       for (i = 1; i <= count; i++) if (!(layout[i] ":" variant[i] in has_layout)) exit 1
     }
-  ' "$INSTALLER/xkb-layouts.tsv" || reject "There is no such XKB layout or variant."
+  ' "$INSTALLER/xkb-layouts.tsv" || reject "Use up to four of the layouts and variants of XKB."
 }
 
 is_locale() {
