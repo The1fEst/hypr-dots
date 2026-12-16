@@ -24,12 +24,9 @@ MANAGED=(
   .config/hypr/hyprlock.conf
   .config/kitty
   .config/starship.toml
-  .config/systemd/user/cliphist-image.service
-  .config/systemd/user/cliphist-text.service
   .config/systemd/user/hypridle.service
   .config/systemd/user/hyprland-session.target
   .config/systemd/user/proscenio.service
-  .config/systemd/user/wl-clip-persist.service
   .config/wlogout
   .config/xdg-desktop-portal/hyprland-portals.conf
   .local/bin/xdg-open
@@ -55,25 +52,28 @@ SEEDED=(
 
 RETIRED_PATHS=(
   .config/code-flags.conf
+  .config/systemd/user/cliphist-image.service
+  .config/systemd/user/cliphist-text.service
   .config/systemd/user/hypr-dots-check.service
   .config/systemd/user/hypr-dots-check.timer
+  .config/systemd/user/wl-clip-persist.service
   .local/bin/hypr-dots-check
   .local/state/hypr-dots/installed
   .local/state/hypr-dots/notified
 )
 
 RETIRED_UNITS=(
+  cliphist-image.service
+  cliphist-text.service
   hypr-dots-check.timer
+  wl-clip-persist.service
   ydotool.service
 )
 
 UNITS=(
-  cliphist-image.service
-  cliphist-text.service
   hypridle.service
   oo7-daemon.service
   proscenio.service
-  wl-clip-persist.service
 )
 
 GNOME_KEYRING_UNITS=(

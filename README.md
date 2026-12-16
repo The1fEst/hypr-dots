@@ -82,9 +82,8 @@ Displays, which `settings/displays.lua` holds as `WAYLANDDRV_PRIMARY_MONITOR`. S
 hides the running game; which windows are games and where they open is set in the shell's Settings →
 Apps → Games.
 
-The session's units are `proscenio`, `hypridle`, `cliphist-text`, `cliphist-image` and
-`wl-clip-persist`, all wanted by `hyprland-session.target`, and `oo7-daemon`, wanted by
-`default.target`.
+The session's units are `proscenio` and `hypridle`, both wanted by `hyprland-session.target`, and
+`oo7-daemon`, wanted by `default.target`.
 
 ## Keyring
 

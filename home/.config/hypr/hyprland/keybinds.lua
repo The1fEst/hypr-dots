@@ -17,7 +17,6 @@ hl.bind("SUPER_L", hl.dsp.global("proscenio:workspaceNumber"),
 hl.bind("SUPER_R", hl.dsp.global("proscenio:workspaceNumber"),
     { ignore_mods = true, transparent = true, release = true })
 hl.bind("SUPER + Tab", hl.dsp.global("proscenio:overviewWorkspacesToggle"), { description = "Shell: Toggle overview" })
-hl.bind("SUPER + V", hl.dsp.global("proscenio:overviewClipboardToggle"))
 hl.bind("SUPER + Period", hl.dsp.global("proscenio:overviewEmojiToggle"))
 hl.bind("SUPER + A", hl.dsp.global("proscenio:searchToggle"), { description = "Shell: Toggle search" })
 hl.bind("SUPER + N", hl.dsp.global("proscenio:sidebarRightToggle"), { description = "Shell: Toggle right sidebar" })
@@ -55,8 +54,7 @@ hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd("systemctl --user restart proscenio.
 
 --##! Utilities
 --# Screenshot, Record, OCR, Color picker, Clipboard history
-hl.bind("SUPER + V", hl.dsp.exec_cmd(
-        shellIsAlive .." || pkill fuzzel || cliphist list | fuzzel --match-mode fzf --dmenu | cliphist decode | wl-copy"),
+hl.bind("SUPER + V", hl.dsp.global("proscenio:overviewClipboardToggle"),
     { description = "Utilities: Clipboard history >> clipboard" })
 hl.bind("SUPER + Period", hl.dsp.exec_cmd(
         shellIsAlive .." || pkill fuzzel || " .. hyprScripts .. "/fuzzel-emoji.sh copy"),
