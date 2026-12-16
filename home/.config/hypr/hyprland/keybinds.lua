@@ -239,17 +239,24 @@ hl.bind("SUPER + ALT + F", hl.dsp.window.fullscreen_state({ internal = 0, client
     { description = "Window: Fullscreen spoof" })
 hl.bind("SUPER + P", hl.dsp.window.pin(), { description = "Window: Pin" })
 
-hl.bind("SUPER + ALT + S",
-    hl.dsp.window.move({ workspace = "special:magic", follow = false }),
-    { description = "Window: Send to scratchpad silently" })
+hl.bind("SUPER + ALT + S", function()
+    local window = hl.get_active_window()
+    if not window then return end
+    if window.workspace.name ~= "special:magic" then
+        hl.dispatch(hl.dsp.window.move({ workspace = "special:magic", follow = true }))
+        return
+    end
+    hl.dispatch(hl.dsp.window.move({ workspace = hl.get_active_workspace().id, follow = true }))
+    if hl.get_active_special_workspace() then
+        hl.dispatch(hl.dsp.workspace.toggle_special("magic"))
+    end
+end, { description = "Window: Toggle scratchpad" })
 
 --##! Workspace
 --# Switching
 --## Special
 hl.bind("SUPER + S", hl.dsp.workspace.toggle_special("magic"), { description = "Workspace: Toggle scratchpad" })
 hl.bind("CTRL + SUPER + S", hl.dsp.workspace.toggle_special("magic"), { description = "Workspace: Toggle scratchpad" })
-hl.bind("SUPER + SHIFT + S", hl.dsp.window.move({ workspace = "special:magic", follow = true }),
-    { description = "Window: Send to scratchpad" })
 
 --##! Virtual machines
 hl.define_submap("virtual-machine", function()
