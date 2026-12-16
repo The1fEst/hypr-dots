@@ -4,6 +4,12 @@ local home_dir = os.getenv("HOME")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 
 -- Applications
+local user_programs = home_dir .. "/.local/bin"
+local path = os.getenv("PATH") or "/usr/local/bin:/usr/bin"
+if not (":" .. path .. ":"):find(":" .. user_programs .. ":", 1, true) then
+	hl.env("PATH", user_programs .. ":" .. path)
+end
+
 -- A reload runs this file again over the environment the last one left behind, so the
 -- list has to be rebuilt rather than prepended to. GTK walks every entry at startup.
 local data_dirs = {
