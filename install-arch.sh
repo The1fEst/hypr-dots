@@ -20,7 +20,7 @@ BOOT_LOADER=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 MOUNT_OPTIONS=noatime,compress=zstd
 XKB_LAYOUTS=/usr/share/X11/xkb/rules/base.lst
 VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
-PACKAGE_ACCOUNTS=(avahi geoclue git i2c nvidia-persistenced pcscd sddm seat)
+PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
 
 STEP=
 HAS_TPM=0
@@ -135,10 +135,6 @@ is_user_name() {
 
 is_yes_or_no() {
   [[ $1 == yes || $1 == no ]] || reject "Answer yes or no."
-}
-
-is_login_mode() {
-  [[ $1 == automatic || $1 == password ]] || reject "Answer automatic or password."
 }
 
 is_disk_space() {
@@ -398,9 +394,6 @@ ask_questions() {
   ask VIDEO_DRIVER_LIST "Video drivers (${VIDEO_DRIVERS[*]})" "$(lspci -n | detect_video_drivers)" is_video_driver_list
   VIDEO_DRIVER_LIST=$(xargs -n 1 <<<"$VIDEO_DRIVER_LIST" | sort -u | xargs)
   ask SECURE_BOOT "Set up Secure Boot (yes/no)" no is_yes_or_no
-  echo "With automatic, the desktop starts locked and its lock screen asks for the user's password."
-  echo "With password, SDDM asks for it."
-  ask LOGIN_MODE "Login (automatic/password)" automatic is_login_mode
   if [[ -e /dev/tpmrm0 ]]; then
     HAS_TPM=1
   fi
@@ -432,7 +425,7 @@ Disk:      encrypted, opened by $unlock_method
 Swap:      $SWAP_GIB GiB, encrypted
 System:    $HOST_NAME, $LOCALE, $TIME_ZONE
 Keyboard:  $KEYMAP, in the desktop $DESKTOP_LAYOUT $DESKTOP_VARIANT${DESKTOP_LAYOUT_SWITCH:+ (both Shift keys switch)}
-User:      $USER_NAME, login: $LOGIN_MODE
+User:      $USER_NAME
 Video:     $VIDEO_DRIVER_LIST
 SUMMARY
   if [[ $SECURE_BOOT == no ]]; then
@@ -537,11 +530,7 @@ print_outcome() {
   else
     echo "The first boot asks for the disk password."
   fi
-  if [[ $LOGIN_MODE == automatic ]]; then
-    echo "Then the desktop starts with its lock screen, which asks for the password of $USER_NAME."
-  else
-    echo "Then SDDM asks for the password of $USER_NAME."
-  fi
+  echo "Then the login screen asks for the password of $USER_NAME."
   if ((HAS_TPM)); then
     echo "To use the recovery key, press Ctrl+D at that question until it asks for a recovery key."
   else
@@ -678,7 +667,12 @@ ALL_kver="/boot/vmlinuz-linux"
 PRESETS=('default')
 default_uki="$KERNEL_IMAGE"
 PRESET
-  echo "KEYMAP=$KEYMAP" >"$TARGET/etc/vconsole.conf"
+  cat >"$TARGET/etc/vconsole.conf" <<CONSOLE
+KEYMAP=$KEYMAP
+XKBLAYOUT=$DESKTOP_LAYOUT
+XKBVARIANT=$DESKTOP_VARIANT
+XKBOPTIONS=$DESKTOP_LAYOUT_SWITCH
+CONSOLE
   volume_uuid=$(cryptsetup luksUUID "$ROOT_PARTITION")
   options="rd.luks.name=$volume_uuid=$MAPPING"
   if ((HAS_TPM)); then
@@ -690,7 +684,7 @@ PRESET
 install_base() {
   local driver
   local packages=(
-    base base-devel btrfs-progs dosfstools git linux linux-firmware networkmanager sddm sof-firmware
+    base base-devel btrfs-progs dosfstools git greetd linux linux-firmware networkmanager sof-firmware
     sudo tpm2-tss
   )
   case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
@@ -777,7 +771,7 @@ RULE
   run_as_user git clone --branch "$REPOSITORY_BRANCH" "$REPOSITORY_URL" "$clone"
   # gsettings saves nothing without a session bus and still reports success.
   run_as_user dbus-run-session -- "$clone/install.sh" all
-  run_as_user "$clone/install.sh" login "$LOGIN_MODE"
+  run_as_user "$clone/install.sh" login
   if [[ $DESKTOP_LAYOUT != us || -n $DESKTOP_VARIANT ]]; then
     printf 'hl.config({ input = { %s = "%s" } })\n' kb_layout "$DESKTOP_LAYOUT" \
       kb_variant "$DESKTOP_VARIANT" kb_options "$DESKTOP_LAYOUT_SWITCH" |
@@ -787,14 +781,9 @@ RULE
   if [[ -e $rule ]] || run_as_user sudo -k -n true 2>/dev/null; then
     fail "$USER_NAME can still use sudo without a password."
   fi
-  for unit in NetworkManager.service sddm.service; do
+  for unit in NetworkManager.service greetd.service; do
     run_in_target systemctl is-enabled "$unit" || fail "$unit is not enabled."
   done
-  if [[ $LOGIN_MODE == automatic ]] &&
-    ! grep -x "User=$USER_NAME" "$TARGET/etc/sddm.conf.d/90-hypr-dots-login.conf"; then
-    LOGIN_MODE=password
-    NOTES+=("The lock at start could not be turned on, so SDDM asks for the password instead of logging in by itself.")
-  fi
 }
 
 install_boot_loader() {

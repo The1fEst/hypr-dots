@@ -15,7 +15,8 @@ OO7_PAM_MODULE=/usr/lib/security/pam_oo7.so
 GNOME_KEYRING_PAM_LINE='^[^#]*pam_gnome_keyring\.so'
 OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:]]+optional[[:space:]]+([^[:space:]#]*/)?pam_gnome_keyring\.so([[:space:]]|$)'
 SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
-SDDM_LOGIN_CONFIG=/etc/sddm.conf.d/90-hypr-dots-login.conf
+GREETER_FILES=/usr/share/proscenio/greeter
+DISPLAY_MANAGER=/etc/systemd/system/display-manager.service
 
 MANAGED=(
   .config/fish/config.fish
@@ -93,11 +94,8 @@ usage() {
   echo "  system    groups, services, default apps, GTK and Qt settings, fonts, unlocking the"
   echo "            oo7 keyring at login through PAM"
   echo "  shell     makes fish the login shell"
-  echo "  login automatic"
-  echo "            turns on the shell's lock at start, then makes SDDM log \$USER in by itself"
-  echo "  login password"
-  echo "            makes SDDM ask for the password"
-  echo "            both install and enable SDDM and set up the oo7 keyring in PAM as system does"
+  echo "  login     makes the proscenio login screen on greetd ask for the password, in place of"
+  echo "            the display manager in use, and lets the login unlock the oo7 keyring"
   echo "  update    rebuilds the meta package when the installed one is not the version"
   echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
   echo "            removes gnome-keyring as packages does, then runs configs"
@@ -448,6 +446,13 @@ remove_google_sans_copies() {
   done
 }
 
+back_up_system_file() {
+  local path=$1
+  mkdir -p "$(dirname "$BACKUP$path")"
+  sudo cp -a "$path" "$BACKUP$path"
+  echo "backed up $path to $BACKUP$path"
+}
+
 add_oo7_to_pam() {
   [[ -e $OO7_PAM_MODULE ]] || return 0
   # A numeric control such as [success=1 default=ignore] skips that many lines, those of included
@@ -472,9 +477,7 @@ add_oo7_to_pam() {
       echo "left $file alone, add pam_oo7.so to it by hand"
       continue
     fi
-    mkdir -p "$(dirname "$BACKUP$file")"
-    sudo cp -a "$file" "$BACKUP$file"
-    echo "backed up $file to $BACKUP$file"
+    back_up_system_file "$file"
     temporary_file=$(sudo mktemp "$(dirname "$file")/.hypr-dots.XXXXXX")
     if sudo cp -a "$file" "$temporary_file" &&
       sudo sed -i -E "\%$OPTIONAL_GNOME_KEYRING_PAM_LINE%{p;s/pam_gnome_keyring\.so/pam_oo7.so/}" "$temporary_file" &&
@@ -518,124 +521,62 @@ fail() {
   exit 1
 }
 
-has_other_display_manager() {
-  local unit
-  unit=$(readlink /etc/systemd/system/display-manager.service) || return 1
-  [[ $(basename "$unit") != sddm.service ]]
+install_greeter_file() {
+  local source=$GREETER_FILES/$1
+  local target=$2
+  if [[ -e $target ]] && ! cmp -s "$source" "$target"; then
+    back_up_system_file "$target"
+  fi
+  sudo install -Dm644 "$source" "$target"
 }
 
-is_lock_at_start_on() {
-  python3 - "$1" "$2" <<'PYTHON'
-import sys
-import tomllib
-
-try:
-    original, edited = (tomllib.load(open(path, "rb")) for path in sys.argv[1:])
-except tomllib.TOMLDecodeError as error:
-    sys.exit(f"{sys.argv[1]}: {error}")
-is_on = edited.get("lock", {}).get("launchOnStartup") is True
-original.setdefault("lock", {})["launchOnStartup"] = True
-sys.exit(not (is_on and original == edited))
-PYTHON
-}
-
-turn_on_lock_at_start() {
-  local config edited_config
-  mkdir -p "$(dirname "$SHELL_CONFIG")" && touch "$SHELL_CONFIG" || return
-  config=$(readlink -f "$SHELL_CONFIG")
-  if is_lock_at_start_on "$config" "$config"; then
+add_oo7_to_greetd() {
+  local file=$PAM_DIRECTORY/greetd
+  local temporary_file
+  if [[ ! -e $OO7_PAM_MODULE ]] || sudo grep -qE '^[^#]*pam_(oo7|gnome_keyring)\.so' "$file"; then
     return
   fi
-  edited_config=$(mktemp "$config.XXXXXX") || return
-  if cp -p "$config" "$edited_config" &&
-    awk '
-      FNR == 1 { is_lock_table = 0 }
-      /^[[:space:]]*\[/ {
-        is_lock_table = /^[[:space:]]*\[[[:space:]]*lock[[:space:]]*\][[:space:]]*(#.*)?$/
-      }
-      is_lock_table && /^[[:space:]]*launchOnStartup[[:space:]]*=/ {
-        if (NR == FNR) has_key = 1
-        else sub(/=[[:space:]]*[^#[:space:]]+/, "= true")
-      }
-      NR == FNR { next }
-      { print }
-      is_lock_table && /^[[:space:]]*\[/ {
-        has_table = 1
-        if (!has_key) print "launchOnStartup = true"
-      }
-      END { if (!has_table) print "\n[lock]\nlaunchOnStartup = true" }
-    ' "$config" "$config" >"$edited_config" &&
-    is_lock_at_start_on "$config" "$edited_config" &&
-    mv "$edited_config" "$config"; then
-    is_lock_at_start_on "$config" "$SHELL_CONFIG"
+  back_up_system_file "$file"
+  temporary_file=$(sudo mktemp "$PAM_DIRECTORY/.hypr-dots.XXXXXX")
+  if sudo cp -a "$file" "$temporary_file" &&
+    printf '%s\n' '-auth      optional     pam_oo7.so' '-session   optional     pam_oo7.so auto_start' |
+    sudo tee -a "$temporary_file" >/dev/null &&
+    sudo sync "$temporary_file" &&
+    sudo mv -fT "$temporary_file" "$file"; then
+    echo "added pam_oo7.so to $file"
   else
-    rm -f "$edited_config"
-    return 1
-  fi
-}
-
-read_sddm_autologin() {
-  local file
-  local files=()
-  for file in /usr/lib/sddm/sddm.conf.d/* /etc/sddm.conf.d/* /etc/sddm.conf; do
-    if [[ -f $file ]]; then
-      files+=("$file")
-    fi
-  done
-  sudo awk '
-    /^[[:space:]]*\[/ { is_autologin = /^[[:space:]]*\[Autologin\]/ }
-    is_autologin && /^[[:space:]]*User[[:space:]]*=/ {
-      sub(/^[^=]*=[[:space:]]*/, "")
-      sub(/[[:space:]]*$/, "")
-      user = $0
-    }
-    is_autologin && /^[[:space:]]*Session[[:space:]]*=/ {
-      sub(/^[^=]*=[[:space:]]*/, "")
-      sub(/[[:space:]]*$/, "")
-      session = $0
-    }
-    END { if (user != "") print user, session }
-  ' "${files[@]}"
-}
-
-set_sddm_autologin() {
-  local user=$1
-  sudo mkdir -p "$(dirname "$SDDM_LOGIN_CONFIG")"
-  printf '[Autologin]\nUser=%s\nSession=hyprland\n' "$user" | sudo tee "$SDDM_LOGIN_CONFIG" >/dev/null
-  if [[ $(read_sddm_autologin) != "${user:+$user hyprland}" ]]; then
-    echo "another file in /etc/sddm.conf.d or /etc/sddm.conf overrides $SDDM_LOGIN_CONFIG," \
-      "remove its [Autologin] section"
-    return 1
+    sudo rm -f "$temporary_file"
+    echo "could not add pam_oo7.so to $file"
   fi
 }
 
 login() {
-  local mode=$1
-  local user=
+  local current_unit
   ((EUID)) || fail "run this as the user who logs in, not as root"
-  if has_other_display_manager; then
-    fail "another display manager than SDDM is enabled, leaving the login as it is"
-  fi
-  sudo pacman -S --needed --noconfirm sddm
+  [[ -d $GREETER_FILES ]] || fail "the installed proscenio has no login screen, update it first"
+  sudo pacman -S --needed --noconfirm greetd
+  install_greeter_file greetd.toml /etc/greetd/config.toml
+  install_greeter_file tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf
+  install_greeter_file greetd-service.conf /etc/systemd/system/greetd.service.d/proscenio.conf
+  sudo systemd-tmpfiles --create /etc/tmpfiles.d/proscenio-greeter.conf
   add_oo7_to_pam
-  if [[ $mode == automatic ]]; then
-    if [[ -e /usr/lib/systemd/user/hyprland-session.target ]] &&
-      systemctl --user is-enabled --quiet proscenio.service && turn_on_lock_at_start; then
-      user=$(whoami)
-    else
-      echo "could not make sure that the shell locks the session at start," \
-        "so SDDM asks for the password instead of logging in by itself"
+  add_oo7_to_greetd
+  sudo systemctl daemon-reload
+  current_unit=$(basename "$(readlink "$DISPLAY_MANAGER")")
+  if [[ -n $current_unit && $current_unit != greetd.service ]]; then
+    if sudo systemctl disable "$current_unit"; then
+      echo "disabled $current_unit, its package and settings stay"
     fi
   fi
-  if ! set_sddm_autologin "$user"; then
-    set_sddm_autologin "" >/dev/null || fail "SDDM still logs in by itself"
-    user=
+  if ! sudo systemctl enable greetd.service; then
+    if [[ $current_unit == greetd.service ]] ||
+      { [[ -n $current_unit ]] && sudo systemctl enable "$current_unit"; }; then
+      fail "greetd.service could not be enabled, the login stays as it is"
+    fi
+    fail "greetd.service could not be enabled, and no display manager is enabled now"
   fi
-  sudo systemctl enable sddm.service
-  if [[ -n $user ]]; then
-    echo "SDDM logs $user in by itself and the shell's lock screen asks for the password"
-  else
-    echo "SDDM asks for the password"
+  if grep -qsE '^[[:space:]]*(lock\.)?launchOnStartup[[:space:]]*=[[:space:]]*true' "$SHELL_CONFIG"; then
+    echo "lock.launchOnStartup is on in $SHELL_CONFIG: turn it off, or the session asks for the password again"
   fi
 }
 
@@ -678,13 +619,13 @@ install_interactively() {
   ((EUID)) || fail "run this as the user who gets the desktop, not as root"
   echo "dots is the shell with the hypr-dots configs and the apps they use, shell is the shell alone."
   edition=$(ask_choice "What to install" dots dots shell)
-  if has_other_display_manager; then
-    echo "Another display manager than SDDM is enabled, so the login stays as it is."
-    login_mode=keep
+  echo "proscenio is the shell's own login screen, which always asks for the password."
+  if [[ -e $DISPLAY_MANAGER ]]; then
+    echo "It replaces $(basename "$(readlink "$DISPLAY_MANAGER")"), an automatic login included. keep changes nothing."
+    login_mode=$(ask_choice "How to log in" keep proscenio keep)
   else
-    echo "With automatic, SDDM logs in by itself and the shell's lock screen asks for the password."
-    echo "With password, SDDM asks for it. With keep, the login stays as it is."
-    login_mode=$(ask_choice "How to log in" automatic automatic password keep)
+    echo "keep leaves the text login."
+    login_mode=$(ask_choice "How to log in" proscenio proscenio keep)
   fi
   should_use_fish=$(ask_choice "Make fish the login shell" yes yes no)
 
@@ -711,9 +652,9 @@ install_interactively() {
     shell
   fi
   if [[ $login_mode != keep ]]; then
-    login "$login_mode"
+    login
   fi
-  if [[ -e /etc/systemd/system/display-manager.service ]]; then
+  if [[ -e $DISPLAY_MANAGER ]]; then
     echo "Done. Reboot to start the desktop."
   else
     echo "Done. No display manager is enabled. After a reboot, log in and run start-hyprland."
@@ -734,15 +675,8 @@ case ${1:-} in
     system
     shell
     ;;
-  packages | configs | system | shell | update)
+  packages | configs | system | shell | login | update)
     "$1"
-    ;;
-  login)
-    if [[ ${2:-} != automatic && ${2:-} != password ]]; then
-      usage
-      exit 1
-    fi
-    login "$2"
     ;;
   diff)
     show_diff
