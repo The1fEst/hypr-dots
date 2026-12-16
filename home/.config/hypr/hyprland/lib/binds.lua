@@ -1,5 +1,5 @@
 local MODIFIERS = { "SHIFT", "CAPS", "CTRL", "ALT", "MOD2", "MOD3", "SUPER", "MOD5" }
-local ALIASES = { CONTROL = "CTRL", MOD1 = "ALT", MOD4 = "SUPER", WIN = "SUPER", LOGO = "SUPER" }
+local ALIASES = { CONTROL = "CTRL", MOD1 = "ALT", MOD4 = "SUPER", META = "SUPER", WIN = "SUPER", LOGO = "SUPER" }
 
 local function combo(keys)
     local parts = {}
@@ -28,11 +28,15 @@ local serial = 0
 local bind = hl.bind
 
 hl.bind = function(keys, action, opts)
+    local keybind = bind(keys, action, opts)
+    if keybind and keybind.submap ~= "" and not keybind.submap_universal then
+        return keybind
+    end
     serial = serial + 1
     local entries = bound[combo(keys)] or {}
     table.insert(entries, { keys = keys, action = action, opts = opts, order = serial })
     bound[combo(keys)] = entries
-    return bind(keys, action, opts)
+    return keybind
 end
 
 local function description(entries)
@@ -63,7 +67,7 @@ local function release(keys, orphan)
 end
 
 function rebind(old, new)
-    if combo(old) == combo(new) then
+    if combo(old) == combo(new) or not bound[combo(old)] then
         return
     end
     release(new)
@@ -73,7 +77,7 @@ function rebind(old, new)
 end
 
 function alsobind(existing, new)
-    if combo(existing) == combo(new) then
+    if combo(existing) == combo(new) or not bound[combo(existing)] then
         return
     end
     release(new)
