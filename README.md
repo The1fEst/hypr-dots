@@ -23,10 +23,10 @@ cd hypr-dots
 
 | Command | What it does |
 |---|---|
-| `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD`, mayido from `packaging/arch` of its clone in `~/.cache/mayido/source`, and the `hypr-dots` meta package from `pkg/`, and removes the `illogical-impulse-*` packages it replaces |
-| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units and registers the clone with the shell for updates |
-| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, then runs `configs` |
-| `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, and does the same Google Sans removal |
+| `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD`, mayido from `packaging/arch` of its clone in `~/.cache/mayido/source`, and the `hypr-dots` meta package from `pkg/`, removes the `illogical-impulse-*` packages it replaces, and removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it |
+| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units, masks the user units of `gnome-keyring` if it is installed, and registers the clone with the shell for updates |
+| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, adds `pam_oo7.so` to the PAM files as `system` does, removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, then runs `configs` |
+| `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, does the same Google Sans removal, and adds `pam_oo7.so` to the PAM files that use `pam_gnome_keyring.so` |
 | `./install.sh shell` | makes fish the login shell, which kitty starts |
 | `./install.sh diff` | shows how the configs in `$HOME` differ from `home/` |
 
@@ -83,7 +83,21 @@ hides the running game; which windows are games and where they open is set in th
 Apps → Games.
 
 The session's units are `proscenio`, `hypridle`, `cliphist-text`, `cliphist-image` and
-`wl-clip-persist`, all wanted by `hyprland-session.target`.
+`wl-clip-persist`, all wanted by `hyprland-session.target`, and `oo7-daemon`, wanted by
+`default.target`.
+
+## Keyring
+
+[oo7](https://github.com/linux-credentials/oo7) serves the Secret Service, `org.freedesktop.secrets`.
+`configs` enables its `oo7-daemon.service` without starting it, so a running GNOME Keyring serves the
+session until the next login.
+
+For unlocking the keyring at login, `system` and `update` repeat each `optional`
+`pam_gnome_keyring.so` line in `/etc/pam.d` below itself with `pam_oo7.so`. The original of each
+changed file is saved under `~/.local/state/hypr-dots/backup/<time>/etc/pam.d/`. A file that has
+such a line with another control, a numeric jump such as `[success=1 default=ignore]` or a line
+continued with `\` is left as it is, and so are a symlink and, while any PAM file has both such a
+jump and an `include`, an included file. Both name the files they leave.
 
 ## Window bars
 
@@ -107,7 +121,10 @@ The shell lists hypr-dots on Settings → System → Updates and in the sidebar.
 branch and updates it: pulls the clone, builds and installs the `hypr-dots` meta package, then runs
 `./install.sh configs`. `./install.sh configs` registers the clone by writing
 `$XDG_STATE_HOME/proscenio/dotfiles.toml` (`~/.local/state/proscenio/dotfiles.toml` by default) with the clone's
-path and the installed commit. `./install.sh update` does the package and configs steps from a terminal.
+path and the installed commit.
+
+`./install.sh update` does the package and configs steps from a terminal and sets up
+[unlocking the keyring at login](#keyring), which the shell's update leaves out.
 
 ## License
 

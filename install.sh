@@ -9,6 +9,11 @@ SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packagi
 SHELL_PACKAGE=$HOME/.cache/proscenio/package
 MAYIDO_REPOSITORY=https://github.com/The1fEst/mayido.git
 MAYIDO_CHECKOUT=$HOME/.cache/mayido/source
+PAM_DIRECTORY=/etc/pam.d
+PAM_VENDOR_DIRECTORY=/usr/lib/pam.d
+OO7_PAM_MODULE=/usr/lib/security/pam_oo7.so
+GNOME_KEYRING_PAM_LINE='^[^#]*pam_gnome_keyring\.so'
+OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:]]+optional[[:space:]]+([^[:space:]#]*/)?pam_gnome_keyring\.so([[:space:]]|$)'
 
 MANAGED=(
   .config/fish/config.fish
@@ -66,19 +71,29 @@ UNITS=(
   cliphist-image.service
   cliphist-text.service
   hypridle.service
+  oo7-daemon.service
   proscenio.service
   wl-clip-persist.service
 )
 
+GNOME_KEYRING_UNITS=(
+  gnome-keyring-daemon.service
+  gnome-keyring-daemon.socket
+)
+
 usage() {
   echo "usage: $0 [all|packages|configs|system|shell|update|diff]"
-  echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package"
-  echo "  configs   copies the configs in home/ into \$HOME, enables the session units and"
-  echo "            registers this clone with the shell for updates"
-  echo "  system    groups, services, default apps, GTK and Qt settings, fonts"
+  echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package;"
+  echo "            removes gnome-keyring unless another package or PAM needs it"
+  echo "  configs   copies the configs in home/ into \$HOME, enables the session units, masks"
+  echo "            those of gnome-keyring if it is installed and registers this clone with"
+  echo "            the shell for updates"
+  echo "  system    groups, services, default apps, GTK and Qt settings, fonts, unlocking the"
+  echo "            oo7 keyring at login through PAM"
   echo "  shell     makes fish the login shell"
   echo "  update    rebuilds the meta package when the installed one is not the version"
-  echo "            pkg/hypr-dots builds, then runs configs"
+  echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
+  echo "            removes gnome-keyring as packages does, then runs configs"
   echo "  diff      shows how the configs in \$HOME differ from home/"
 }
 
@@ -140,6 +155,28 @@ remove_fork_packages() {
   fi
 }
 
+remove_gnome_keyring() {
+  pacman -Q gnome-keyring >/dev/null 2>&1 || return 0
+  if ! pacman -Rp gnome-keyring >/dev/null 2>&1; then
+    echo "gnome-keyring stays installed, another package requires it"
+    return
+  fi
+  if { sudo grep -hsE "$GNOME_KEYRING_PAM_LINE" "$PAM_DIRECTORY"/* "$PAM_VENDOR_DIRECTORY"/* || true; } |
+    grep -vE "$OPTIONAL_GNOME_KEYRING_PAM_LINE" >/dev/null; then
+    echo "gnome-keyring stays installed, a PAM rule that is not optional uses it"
+    return
+  fi
+  if ! systemctl --user enable oo7-daemon.service; then
+    echo "gnome-keyring stays installed, oo7-daemon.service could not be enabled"
+    return
+  fi
+  if sudo pacman -R --noconfirm gnome-keyring; then
+    systemctl --user unmask "${GNOME_KEYRING_UNITS[@]}" || true
+  else
+    echo "could not remove gnome-keyring"
+  fi
+}
+
 is_meta_package_outdated() {
   local installed wanted
   installed=$(pacman -Q hypr-dots 2>/dev/null | cut -d' ' -f2) || true
@@ -155,6 +192,8 @@ update() {
     install_depends "$REPO/pkg/hypr-dots"
     build_pkgbuild "$REPO/pkg/hypr-dots"
   fi
+  add_oo7_to_pam
+  remove_gnome_keyring
   remove_google_sans_copies
   configs
 }
@@ -168,6 +207,7 @@ packages() {
   install_depends "$REPO/pkg/hypr-dots"
   remove_fork_packages
   build_pkgbuild "$REPO/pkg/hypr-dots"
+  remove_gnome_keyring
 }
 
 generated_names() {
@@ -247,6 +287,7 @@ seed() {
 
 enable_units() {
   local unit wanted
+  local installed_units=()
   for unit in "${UNITS[@]}"; do
     for wanted in "$HOME"/.config/systemd/user/*.wants/"$unit"; do
       if [[ -L $wanted ]]; then
@@ -255,7 +296,20 @@ enable_units() {
     done
   done
   systemctl --user daemon-reload
-  systemctl --user enable "${UNITS[@]}"
+  for unit in "${UNITS[@]}"; do
+    if systemctl --user cat "$unit" >/dev/null 2>&1; then
+      installed_units+=("$unit")
+    else
+      echo "$unit is not installed, skipping it"
+    fi
+  done
+  systemctl --user enable "${installed_units[@]}"
+}
+
+mask_gnome_keyring() {
+  systemctl --user cat oo7-daemon.service >/dev/null 2>&1 || return 0
+  pacman -Q gnome-keyring >/dev/null 2>&1 || return 0
+  systemctl --user mask "${GNOME_KEYRING_UNITS[@]}" || true
 }
 
 retire() {
@@ -285,6 +339,7 @@ configs() {
   done
   retire
   enable_units
+  mask_gnome_keyring
   register_with_shell
   if pgrep -x Hyprland >/dev/null; then
     hyprctl reload >/dev/null || true
@@ -382,6 +437,46 @@ remove_google_sans_copies() {
   done
 }
 
+add_oo7_to_pam() {
+  [[ -e $OO7_PAM_MODULE ]] || return 0
+  # A numeric control such as [success=1 default=ignore] skips that many lines, those of included
+  # files too, so adding a line can make it land on another rule.
+  local jump_or_continuation='^[^#]*\[[^]#]*=[[:space:]]*[0-9]|\\$'
+  local include_line='^[^#]*[[:space:]@]include[[:space:]]+'
+  local file files_with_jump_and_include temporary_file
+  local files=()
+  local pam_files=("$PAM_DIRECTORY"/* "$PAM_VENDOR_DIRECTORY"/*)
+  files_with_jump_and_include=$(sudo grep -lsE "$jump_or_continuation" "${pam_files[@]}" |
+    sudo xargs -rd '\n' grep -lE "$include_line") || true
+  mapfile -t files < <(sudo grep -lsE "$GNOME_KEYRING_PAM_LINE" "$PAM_DIRECTORY"/*)
+  for file in "${files[@]}"; do
+    if sudo grep -q 'pam_oo7\.so' "$file"; then
+      continue
+    fi
+    if [[ -L $file ]] ||
+      sudo grep -E "$GNOME_KEYRING_PAM_LINE" "$file" | grep -vE "$OPTIONAL_GNOME_KEYRING_PAM_LINE" >/dev/null ||
+      sudo grep -qE "$jump_or_continuation" "$file" ||
+      { [[ -n $files_with_jump_and_include ]] &&
+        sudo grep -qsE "$include_line([^[:space:]]*/)?$(basename "$file")([[:space:]]|$)" "${pam_files[@]}"; }; then
+      echo "left $file alone, add pam_oo7.so to it by hand"
+      continue
+    fi
+    mkdir -p "$(dirname "$BACKUP$file")"
+    sudo cp -a "$file" "$BACKUP$file"
+    echo "backed up $file to $BACKUP$file"
+    temporary_file=$(sudo mktemp "$(dirname "$file")/.hypr-dots.XXXXXX")
+    if sudo cp -a "$file" "$temporary_file" &&
+      sudo sed -i -E "\%$OPTIONAL_GNOME_KEYRING_PAM_LINE%{p;s/pam_gnome_keyring\.so/pam_oo7.so/}" "$temporary_file" &&
+      sudo sync "$temporary_file" &&
+      sudo mv -fT "$temporary_file" "$file"; then
+      echo "added pam_oo7.so to $file"
+    else
+      sudo rm -f "$temporary_file"
+      echo "could not add pam_oo7.so to $file"
+    fi
+  done
+}
+
 system() {
   if ! getent group i2c >/dev/null; then
     sudo groupadd i2c
@@ -400,6 +495,7 @@ system() {
   gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
   kwriteconfig6 --file kdeglobals --group KDE --key widgetStyle Darkly
   remove_google_sans_copies
+  add_oo7_to_pam
 }
 
 shell() {

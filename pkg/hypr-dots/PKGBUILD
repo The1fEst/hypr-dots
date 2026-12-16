@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=11
+pkgrel=12
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -30,7 +30,6 @@ depends=(
   geoclue
   git
   glib2
-  gnome-keyring
   go-yq
   grim
   hypridle
@@ -49,6 +48,7 @@ depends=(
   mission-center
   networkmanager
   noto-fonts-cjk
+  oo7
   pavucontrol-qt
   pipewire-pulse
   plasma-integration
