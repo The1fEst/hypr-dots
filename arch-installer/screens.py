@@ -13,7 +13,7 @@ import answers as rules
 from backend import Installation
 from editors import Editor, SystemSizeEditor, SwapEditor
 from items import ITEMS, LABEL_WIDTH, Item
-from terminal import Glyphs, create_text
+from terminal import Field, Glyphs, PlainInput, PlainOptionList, create_text
 
 OUTPUT_LINE_COUNT = 7
 
@@ -44,7 +44,7 @@ class MenuScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="content"):
-            yield OptionList(id="items", compact=True)
+            yield PlainOptionList(id="items", compact=True)
             yield Vertical(id="pane")
         yield Hints()
 
@@ -187,7 +187,7 @@ class RecoveryKeyScreen(PageScreen):
             yield Static(create_text(f"{'-'.join(groups[:4])}-\n{'-'.join(groups[4:])}", "bold"), id="recovery-key")
         with Vertical(classes="question"):
             yield Static(create_text("To go on, type its last group:"))
-            yield Input(classes="field")
+            yield Field(PlainInput())
             yield Static(classes="error")
         yield Hints()
 
@@ -223,7 +223,7 @@ class SummaryScreen(PageScreen):
             question = f"Type {self.expected_word} to "
             question += f"erase {choice.disk.name} and install:" if choice.is_whole else "install:"
             yield Static(create_text(question))
-            yield Input(classes="field")
+            yield Field(PlainInput())
             yield Static(classes="error")
         yield Hints()
 
@@ -329,7 +329,7 @@ class LogScreen(Screen):
         self.query_one(Log).write_lines(lines)
 
 
-class ActionList(OptionList):
+class ActionList(PlainOptionList):
     BINDINGS = [
         Binding("pageup", "screen.scroll_page('up')", show=False),
         Binding("pagedown", "screen.scroll_page('down')", show=False),

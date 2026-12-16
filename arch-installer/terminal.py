@@ -1,8 +1,12 @@
 from dataclasses import dataclass
 
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
+from textual.containers import Horizontal
 from textual.scrollbar import ScrollBarRender
-from textual.widgets import Input
+from textual.strip import Strip
+from textual.widgets import Input, OptionList, Static
 
 import answers as rules
 
@@ -18,6 +22,9 @@ class Glyphs:
 
 UNICODE_GLYPHS = Glyphs("√", "►", "·", "↑↓", "█▒░")
 ASCII_GLYPHS = Glyphs("ok", ">", "-", "Up/Down", "#=.")
+
+# The Linux console draws bold black and dim black as dark gray, which is hard to read on the gray of a bar.
+BAR_STYLE = Style(color="color(0)", bgcolor="color(7)", bold=False, dim=False)
 
 
 class PlainScrollBarRender(ScrollBarRender):
@@ -36,9 +43,32 @@ def format_bytes(size: int) -> str:
     return f"{size // 1024**2} MiB"
 
 
+def flatten_bars(strip: Strip) -> Strip:
+    segments = [
+        Segment(segment.text, segment.style + BAR_STYLE)
+        if segment.style and segment.style.bgcolor == BAR_STYLE.bgcolor
+        else segment
+        for segment in strip
+    ]
+    return Strip(segments, strip.cell_length)
+
+
 class PlainInput(Input):
+    def render_line(self, y: int) -> Strip:
+        return flatten_bars(super().render_line(y))
+
     @property
     def _value(self) -> Text:
         if self.password and self.app.glyphs is ASCII_GLYPHS:
             return Text("*" * len(self.value), no_wrap=True, overflow="ignore", end="")
         return super()._value
+
+
+class Field(Horizontal):
+    def __init__(self, text_input: Input) -> None:
+        super().__init__(Static("["), text_input, Static("]"))
+
+
+class PlainOptionList(OptionList):
+    def render_line(self, y: int) -> Strip:
+        return flatten_bars(super().render_line(y))

@@ -47,7 +47,13 @@ class InstallerApp(App[ExitAction]):
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [Binding("ctrl+c,ctrl+q", "interrupt", show=False, priority=True)]
     CSS = """
-    * { scrollbar-size-vertical: 1; scrollbar-size-horizontal: 0; }
+    * {
+        scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
+        scrollbar-color: ansi_white;
+        scrollbar-color-hover: ansi_white;
+        scrollbar-color-active: ansi_white;
+    }
     Header { height: 1; }
     #title { width: 1fr; }
     #status { width: auto; }
@@ -61,9 +67,12 @@ class InstallerApp(App[ExitAction]):
     OptionList { border: none; height: auto; max-height: 50%; text-wrap: nowrap; text-overflow: clip; }
     OptionList:focus { border: none; }
     SearchList OptionList { height: 1fr; max-height: 100%; }
-    Input { border: none; height: 1; padding: 0; }
+    SearchList .option-list--option-highlighted { background: ansi_white; color: ansi_black; }
+    Field { height: 1; margin: 0 0 1 0; }
+    Field Static { width: 1; }
+    Input { border: none; width: 1fr; height: 1; padding: 0; }
     Input:focus { border: none; }
-    Input.field, Input.trial, Input.search { margin: 0 0 1 0; background: ansi_bright_black; }
+    Input .input--selection { background: ansi_white; color: ansi_black; }
     .note, .gap, .layouts { margin: 0 0 1 0; }
     .error { color: ansi_red; text-style: bold; }
     .page { height: 1fr; padding: 1 2 0 2; }

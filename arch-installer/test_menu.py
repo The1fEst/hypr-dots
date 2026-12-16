@@ -139,6 +139,18 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
         strips = app.screen._compositor.render_strips()
         return "\n".join("".join(segment.text for segment in strip) for strip in strips)
 
+    def read_bars(self, app) -> list[str]:
+        bars = []
+        for strip in app.screen._compositor.render_strips():
+            segments = [segment for segment in strip if segment.style and not segment.style.bgcolor.is_default]
+            for segment in segments:
+                style = segment.style
+                colors = (style.color.number, style.bgcolor.number)
+                self.assertEqual((colors, bool(style.bold), bool(style.dim)), ((0, 7), False, False), segment)
+            if segments:
+                bars.append("".join(segment.text for segment in segments).strip())
+        return bars
+
     async def wait_for_screen(self, pilot, screen_type: type) -> None:
         async with asyncio.timeout(DEADLINE_SECONDS):
             while not isinstance(pilot.app.screen, screen_type):
@@ -369,6 +381,26 @@ signal.pause()
             await self.open_item(pilot, "User")
             self.assertTrue(self.read_screen(app).isascii(), self.read_screen(app))
             self.assertIn("**", self.read_screen(app))
+
+    async def test_colors_of_the_console(self) -> None:
+        app = self.create_app()
+        async with app.run_test(size=(80, 25)) as pilot:
+            app.screen.query_one("#items").highlighted = 3
+            await pilot.pause()
+            self.assertEqual(self.read_bars(app), ["Disk          required"])
+            await self.open_item(pilot, "Keyboard")
+            self.assertIn("1 English (US), us", self.read_bars(app))
+            await pilot.press("down")
+            self.assertIn("Russian, ru", self.read_bars(app))
+            await pilot.press("escape")
+            await self.open_item(pilot, "Disk")
+            self.assertEqual(self.read_bars(app), ["vda  whole disk, 500 GiB  Disk [1]"])
+            await pilot.press("enter")
+            await self.open_item(pilot, "Swap")
+            await pilot.press("shift+home")
+            self.assertEqual(self.read_bars(app), ["16"])
+            await pilot.press("backspace")
+            self.assertRegex(self.read_screen(app), r"\[ +\]")
 
 
 if __name__ == "__main__":

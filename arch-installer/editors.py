@@ -22,7 +22,7 @@ from catalog import (
     search_locales,
     search_time_zones,
 )
-from terminal import PlainInput, create_text, format_bytes
+from terminal import Field, PlainInput, PlainOptionList, create_text, format_bytes
 
 if TYPE_CHECKING:
     from menu import InstallerApp
@@ -49,8 +49,8 @@ class SearchList(Vertical):
         self.values: list[object] = []
 
     def compose(self) -> ComposeResult:
-        yield Input(placeholder=self.placeholder, classes="search")
-        options = OptionList(compact=True)
+        yield Field(PlainInput(placeholder=self.placeholder))
+        options = PlainOptionList(compact=True)
         options.can_focus = False
         yield options
 
@@ -111,7 +111,7 @@ class KeyboardEditor(Editor):
     def compose(self) -> ComposeResult:
         yield Static(classes="layouts")
         yield SearchList(self.search, "Search: german, us, colemak")
-        yield Input(placeholder="Try the keys here", classes="trial")
+        yield Field(PlainInput(placeholder="Try the keys here"))
         yield Static(classes="note")
 
     def on_mount(self) -> None:
@@ -255,7 +255,7 @@ class DiskEditor(Editor):
         if not self.choices:
             yield Static(create_text(self.explain_absence()))
             return
-        yield OptionList(*(create_text(self.describe_choice(choice)) for choice in self.choices), compact=True)
+        yield PlainOptionList(*(create_text(self.describe_choice(choice)) for choice in self.choices), compact=True)
         yield VerticalScroll(Static(id="disk-details"))
 
     def on_mount(self) -> None:
@@ -311,7 +311,7 @@ class SizeEditor(Editor):
 
     def compose(self) -> ComposeResult:
         yield Static(create_text(self.EXPLANATION), classes="note")
-        yield Input(str(self.read_size()), classes="field")
+        yield Field(PlainInput(str(self.read_size())))
         yield Static(classes="error")
         yield Static(id="bar")
 
@@ -402,7 +402,7 @@ class FormEditor(Editor):
     def compose(self) -> ComposeResult:
         for name, label, is_secret in self.list_fields():
             yield Static(create_text(label), classes="label")
-            yield PlainInput(self.read_value(name), password=is_secret, id=name, classes="field")
+            yield Field(PlainInput(self.read_value(name), password=is_secret, id=name))
         yield Static(classes="error")
         yield Static(create_text(self.explain()), classes="note")
 
@@ -476,7 +476,7 @@ class HostNameEditor(FormEditor):
 
 class SecureBootEditor(Editor):
     def compose(self) -> ComposeResult:
-        yield OptionList(create_text("yes, with keys of this computer"), create_text("no"), compact=True)
+        yield PlainOptionList(create_text("yes, with keys of this computer"), create_text("no"), compact=True)
         yield Static(create_text(self.menu.explain_secure_boot()), classes="note")
 
     def on_mount(self) -> None:
