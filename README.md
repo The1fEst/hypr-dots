@@ -10,24 +10,43 @@ shell, and an installer for the packages they need.
 | ![The proscenio sidebar](screenshots/sidebar.webp) | ![The proscenio overview](screenshots/overview.webp) |
 | ![Floating windows with title bars, in dark mode](screenshots/floating-dark.webp) | ![Floating windows with title bars, in light mode](screenshots/floating-light.webp) |
 
-## Install
+## Install on Arch Linux
+
+On a system that is already installed:
 
 ```bash
-sudo pacman -Syu git
-git clone https://github.com/The1fEst/hypr-dots.git
-cd hypr-dots
-./install.sh
+sudo pacman -Syu git && git clone https://github.com/The1fEst/hypr-dots.git && ./hypr-dots/install.sh
 ```
 
-`./install.sh` runs every step in order. Each step also runs on its own, and running one again is safe:
+Without arguments, in a terminal, `install.sh` asks its questions, shows a summary and then works
+without further questions:
+
+| Question | Answers |
+|---|---|
+| What to install | `dots`: the shell with these configs and the apps they use. `shell`: the shell's package and its user unit `proscenio.service`, without the other configs |
+| How to log in | `automatic`: SDDM logs in by itself and the shell's lock screen asks for the password, which also unlocks the keyring if one is installed, as `dots` does. `password`: SDDM asks for it. `keep`: the login stays as it is, which is the only answer when another display manager than SDDM is enabled |
+| Make fish the login shell | `yes` or `no` |
+
+Automatic login depends on the shell's lock at start. The installer first writes `launchOnStartup = true`
+under `[lock]` into `~/.config/proscenio/config.toml` and reads it back, and only then writes
+`/etc/sddm.conf.d/90-hypr-dots-login.conf`. When the setting cannot be written, the shell's unit is not
+enabled or another SDDM file names another session, SDDM asks for the password. When another SDDM file
+names the user to log in, the installer stops and asks to remove that section. Turning the lock at start
+off in the shell's settings later leaves the session open to anyone who starts the machine, so run
+`./install.sh login password` first.
+
+In the clone, each step also runs on its own, and running one again is safe:
 
 | Command | What it does |
 |---|---|
+| `./install.sh all` | runs `packages`, `configs`, `system` and `shell` without questions |
 | `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD`, mayido from `packaging/arch` of its clone in `~/.cache/mayido/source`, and the `hypr-dots` meta package from `pkg/`, removes the `illogical-impulse-*` packages it replaces, and removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it |
 | `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units, masks the user units of `gnome-keyring` if it is installed, and registers the clone with the shell for updates |
 | `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, adds `pam_oo7.so` to the PAM files as `system` does, removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, then runs `configs` |
 | `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, does the same Google Sans removal, and adds `pam_oo7.so` to the PAM files that use `pam_gnome_keyring.so` |
 | `./install.sh shell` | makes fish the login shell, which kitty starts |
+| `./install.sh login automatic` | installs and enables SDDM, adds `pam_oo7.so` to the PAM files as `system` does, turns on the shell's lock at start and makes SDDM log the user in by itself |
+| `./install.sh login password` | installs and enables SDDM, adds `pam_oo7.so` to the PAM files as `system` does, and makes SDDM ask for the password |
 | `./install.sh diff` | shows how the configs in `$HOME` differ from `home/` |
 
 The shell's PKGBUILD is downloaded into `~/.cache/proscenio/package` and builds `main` of
@@ -98,12 +117,12 @@ The session's units are `proscenio` and `hypridle`, both wanted by `hyprland-ses
 `configs` enables its `oo7-daemon.service` without starting it, so a running GNOME Keyring serves the
 session until the next login.
 
-For unlocking the keyring at login, `system` and `update` repeat each `optional`
+For unlocking the keyring at login, `system`, `update` and `login` repeat each `optional`
 `pam_gnome_keyring.so` line in `/etc/pam.d` below itself with `pam_oo7.so`. The original of each
 changed file is saved under `~/.local/state/hypr-dots/backup/<time>/etc/pam.d/`. A file that has
 such a line with another control, a numeric jump such as `[success=1 default=ignore]` or a line
 continued with `\` is left as it is, and so are a symlink and, while any PAM file has both such a
-jump and an `include`, an included file. Both name the files they leave.
+jump and an `include`, an included file. They name the files they leave.
 
 ## Window bars
 

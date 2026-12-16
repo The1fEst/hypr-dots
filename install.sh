@@ -14,6 +14,8 @@ PAM_VENDOR_DIRECTORY=/usr/lib/pam.d
 OO7_PAM_MODULE=/usr/lib/security/pam_oo7.so
 GNOME_KEYRING_PAM_LINE='^[^#]*pam_gnome_keyring\.so'
 OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:]]+optional[[:space:]]+([^[:space:]#]*/)?pam_gnome_keyring\.so([[:space:]]|$)'
+SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
+SDDM_LOGIN_CONFIG=/etc/sddm.conf.d/90-hypr-dots-login.conf
 
 MANAGED=(
   .config/fish/config.fish
@@ -80,7 +82,9 @@ GNOME_KEYRING_UNITS=(
 )
 
 usage() {
-  echo "usage: $0 [all|packages|configs|system|shell|update|diff]"
+  echo "usage: $0 [all|packages|configs|system|shell|login|update|diff]"
+  echo "  without arguments, in a terminal: asks what to install and how to log in"
+  echo "  all       packages, configs, system and shell, without questions"
   echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package;"
   echo "            removes gnome-keyring unless another package or PAM needs it"
   echo "  configs   copies the configs in home/ into \$HOME, enables the session units, masks"
@@ -89,6 +93,11 @@ usage() {
   echo "  system    groups, services, default apps, GTK and Qt settings, fonts, unlocking the"
   echo "            oo7 keyring at login through PAM"
   echo "  shell     makes fish the login shell"
+  echo "  login automatic"
+  echo "            turns on the shell's lock at start, then makes SDDM log \$USER in by itself"
+  echo "  login password"
+  echo "            makes SDDM ask for the password"
+  echo "            both install and enable SDDM and set up the oo7 keyring in PAM as system does"
   echo "  update    rebuilds the meta package when the installed one is not the version"
   echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
   echo "            removes gnome-keyring as packages does, then runs configs"
@@ -196,11 +205,15 @@ update() {
   configs
 }
 
-packages() {
+install_shell() {
   install_paru
   fetch_shell_pkgbuild
   install_depends "$SHELL_PACKAGE"
   build_pkgbuild "$SHELL_PACKAGE"
+}
+
+packages() {
+  install_shell
   install_mayido
   install_depends "$REPO/pkg/hypr-dots"
   remove_fork_packages
@@ -500,7 +513,221 @@ shell() {
   sudo chsh -s /usr/bin/fish "$(whoami)"
 }
 
-case ${1:-all} in
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+has_other_display_manager() {
+  local unit
+  unit=$(readlink /etc/systemd/system/display-manager.service) || return 1
+  [[ $(basename "$unit") != sddm.service ]]
+}
+
+is_lock_at_start_on() {
+  python3 - "$1" "$2" <<'PYTHON'
+import sys
+import tomllib
+
+try:
+    original, edited = (tomllib.load(open(path, "rb")) for path in sys.argv[1:])
+except tomllib.TOMLDecodeError as error:
+    sys.exit(f"{sys.argv[1]}: {error}")
+is_on = edited.get("lock", {}).get("launchOnStartup") is True
+original.setdefault("lock", {})["launchOnStartup"] = True
+sys.exit(not (is_on and original == edited))
+PYTHON
+}
+
+turn_on_lock_at_start() {
+  local config edited_config
+  mkdir -p "$(dirname "$SHELL_CONFIG")" && touch "$SHELL_CONFIG" || return
+  config=$(readlink -f "$SHELL_CONFIG")
+  if is_lock_at_start_on "$config" "$config"; then
+    return
+  fi
+  edited_config=$(mktemp "$config.XXXXXX") || return
+  if cp -p "$config" "$edited_config" &&
+    awk '
+      FNR == 1 { is_lock_table = 0 }
+      /^[[:space:]]*\[/ {
+        is_lock_table = /^[[:space:]]*\[[[:space:]]*lock[[:space:]]*\][[:space:]]*(#.*)?$/
+      }
+      is_lock_table && /^[[:space:]]*launchOnStartup[[:space:]]*=/ {
+        if (NR == FNR) has_key = 1
+        else sub(/=[[:space:]]*[^#[:space:]]+/, "= true")
+      }
+      NR == FNR { next }
+      { print }
+      is_lock_table && /^[[:space:]]*\[/ {
+        has_table = 1
+        if (!has_key) print "launchOnStartup = true"
+      }
+      END { if (!has_table) print "\n[lock]\nlaunchOnStartup = true" }
+    ' "$config" "$config" >"$edited_config" &&
+    is_lock_at_start_on "$config" "$edited_config" &&
+    mv "$edited_config" "$config"; then
+    is_lock_at_start_on "$config" "$SHELL_CONFIG"
+  else
+    rm -f "$edited_config"
+    return 1
+  fi
+}
+
+read_sddm_autologin() {
+  local file
+  local files=()
+  for file in /usr/lib/sddm/sddm.conf.d/* /etc/sddm.conf.d/* /etc/sddm.conf; do
+    if [[ -f $file ]]; then
+      files+=("$file")
+    fi
+  done
+  sudo awk '
+    /^[[:space:]]*\[/ { is_autologin = /^[[:space:]]*\[Autologin\]/ }
+    is_autologin && /^[[:space:]]*User[[:space:]]*=/ {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[[:space:]]*$/, "")
+      user = $0
+    }
+    is_autologin && /^[[:space:]]*Session[[:space:]]*=/ {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[[:space:]]*$/, "")
+      session = $0
+    }
+    END { if (user != "") print user, session }
+  ' "${files[@]}"
+}
+
+set_sddm_autologin() {
+  local user=$1
+  sudo mkdir -p "$(dirname "$SDDM_LOGIN_CONFIG")"
+  printf '[Autologin]\nUser=%s\nSession=hyprland\n' "$user" | sudo tee "$SDDM_LOGIN_CONFIG" >/dev/null
+  if [[ $(read_sddm_autologin) != "${user:+$user hyprland}" ]]; then
+    echo "another file in /etc/sddm.conf.d or /etc/sddm.conf overrides $SDDM_LOGIN_CONFIG," \
+      "remove its [Autologin] section"
+    return 1
+  fi
+}
+
+login() {
+  local mode=$1
+  local user=
+  ((EUID)) || fail "run this as the user who logs in, not as root"
+  if has_other_display_manager; then
+    fail "another display manager than SDDM is enabled, leaving the login as it is"
+  fi
+  sudo pacman -S --needed --noconfirm sddm
+  add_oo7_to_pam
+  if [[ $mode == automatic ]]; then
+    if [[ -e /usr/lib/systemd/user/hyprland-session.target ]] &&
+      systemctl --user is-enabled --quiet proscenio.service && turn_on_lock_at_start; then
+      user=$(whoami)
+    else
+      echo "could not make sure that the shell locks the session at start," \
+        "so SDDM asks for the password instead of logging in by itself"
+    fi
+  fi
+  if ! set_sddm_autologin "$user"; then
+    set_sddm_autologin "" >/dev/null || fail "SDDM still logs in by itself"
+    user=
+  fi
+  sudo systemctl enable sddm.service
+  if [[ -n $user ]]; then
+    echo "SDDM logs $user in by itself and the shell's lock screen asks for the password"
+  else
+    echo "SDDM asks for the password"
+  fi
+}
+
+install_shell_alone() {
+  local changed_count=0
+  install_shell
+  copy .config/systemd/user/proscenio.service
+  systemctl --user daemon-reload
+  systemctl --user enable proscenio.service
+}
+
+ask_choice() {
+  local question=$1
+  local default=$2
+  local answer option
+  shift 2
+  while true; do
+    read -rp "$question ($(IFS=/ && echo "$*")) [$default]: " answer || exit 1
+    answer=${answer:-$default}
+    for option in "$@"; do
+      if [[ $answer == "$option" ]]; then
+        echo "$answer"
+        return
+      fi
+    done
+    echo "Answer with one of: $*" >&2
+  done
+}
+
+keep_sudo_authenticated() {
+  sudo -v
+  while sleep 60 && kill -0 $$ 2>/dev/null; do
+    sudo -nv
+  done &>/dev/null &
+  trap "kill $! 2>/dev/null" EXIT
+}
+
+install_interactively() {
+  local edition login_mode should_use_fish
+  ((EUID)) || fail "run this as the user who gets the desktop, not as root"
+  echo "dots is the shell with the hypr-dots configs and the apps they use, shell is the shell alone."
+  edition=$(ask_choice "What to install" dots dots shell)
+  if has_other_display_manager; then
+    echo "Another display manager than SDDM is enabled, so the login stays as it is."
+    login_mode=keep
+  else
+    echo "With automatic, SDDM logs in by itself and the shell's lock screen asks for the password."
+    echo "With password, SDDM asks for it. With keep, the login stays as it is."
+    login_mode=$(ask_choice "How to log in" automatic automatic password keep)
+  fi
+  should_use_fish=$(ask_choice "Make fish the login shell" yes yes no)
+
+  echo
+  if [[ $edition == dots ]]; then
+    echo "Installs the shell, mayido, the hypr-dots package and its configs, and sets up the system."
+    echo "Configs that differ are backed up under $STATE/backup."
+  else
+    echo "Installs the shell's package and its user unit."
+  fi
+  echo "Login: $login_mode. Fish as the login shell: $should_use_fish."
+  [[ $(ask_choice "Continue" yes yes no) == yes ]] || exit 0
+
+  keep_sudo_authenticated
+  if [[ $edition == dots ]]; then
+    packages
+    configs
+    system
+  else
+    install_shell_alone
+  fi
+  if [[ $should_use_fish == yes ]]; then
+    sudo pacman -S --needed --noconfirm fish
+    shell
+  fi
+  if [[ $login_mode != keep ]]; then
+    login "$login_mode"
+  fi
+  if [[ -e /etc/systemd/system/display-manager.service ]]; then
+    echo "Done. Reboot to start the desktop."
+  else
+    echo "Done. No display manager is enabled. After a reboot, log in and run start-hyprland."
+  fi
+}
+
+case ${1:-} in
+  '')
+    if [[ ! -t 0 ]]; then
+      usage
+      exit 1
+    fi
+    install_interactively
+    ;;
   all)
     packages
     configs
@@ -509,6 +736,13 @@ case ${1:-all} in
     ;;
   packages | configs | system | shell | update)
     "$1"
+    ;;
+  login)
+    if [[ ${2:-} != automatic && ${2:-} != password ]]; then
+      usage
+      exit 1
+    fi
+    login "$2"
     ;;
   diff)
     show_diff
