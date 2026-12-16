@@ -16,6 +16,7 @@ GNOME_KEYRING_PAM_LINE='^[^#]*pam_gnome_keyring\.so'
 OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:]]+optional[[:space:]]+([^[:space:]#]*/)?pam_gnome_keyring\.so([[:space:]]|$)'
 SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
 GREETER_FILES=/usr/share/proscenio/greeter
+GREETD_CONFIG=/etc/greetd/config.toml
 DISPLAY_MANAGER=/etc/systemd/system/display-manager.service
 
 MANAGED=(
@@ -98,7 +99,8 @@ usage() {
   echo "            the display manager in use, and lets the login unlock the oo7 keyring"
   echo "  update    rebuilds the meta package when the installed one is not the version"
   echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
-  echo "            removes gnome-keyring as packages does, then runs configs"
+  echo "            removes gnome-keyring as packages does, runs configs, then updates the"
+  echo "            greetd config of the proscenio login screen if it is in use"
   echo "  diff      shows how the configs in \$HOME differ from home/"
 }
 
@@ -201,6 +203,7 @@ update() {
   remove_gnome_keyring
   remove_google_sans_copies
   configs
+  update_greetd_config
 }
 
 install_shell() {
@@ -530,6 +533,15 @@ install_greeter_file() {
   sudo install -Dm644 "$source" "$target"
 }
 
+update_greetd_config() {
+  if [[ -f $GREETER_FILES/greetd.toml ]] &&
+    grep -qsE "^[[:space:]]*command[[:space:]]*=.*$GREETER_FILES/" "$GREETD_CONFIG" &&
+    ! cmp -s "$GREETER_FILES/greetd.toml" "$GREETD_CONFIG"; then
+    install_greeter_file greetd.toml "$GREETD_CONFIG"
+    echo "updated $GREETD_CONFIG, the login screen uses it from the next boot"
+  fi
+}
+
 add_oo7_to_greetd() {
   local file=$PAM_DIRECTORY/greetd
   local temporary_file
@@ -555,7 +567,7 @@ login() {
   ((EUID)) || fail "run this as the user who logs in, not as root"
   [[ -d $GREETER_FILES ]] || fail "the installed proscenio has no login screen, update it first"
   sudo pacman -S --needed --noconfirm greetd
-  install_greeter_file greetd.toml /etc/greetd/config.toml
+  install_greeter_file greetd.toml "$GREETD_CONFIG"
   install_greeter_file tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf
   install_greeter_file greetd-service.conf /etc/systemd/system/greetd.service.d/proscenio.conf
   sudo systemd-tmpfiles --create /etc/tmpfiles.d/proscenio-greeter.conf
