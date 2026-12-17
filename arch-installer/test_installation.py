@@ -61,6 +61,7 @@ class AnswersTest(unittest.TestCase):
         ("is_keyboard", "us "),
         ("is_password", "top secret ü"),
         ("is_video_driver_list", "amd nvidia"),
+        ("is_kernel", "linux-lts"),
     ]
     REJECTED_VALUES = [
         ("is_user_name", "greeter"),
@@ -75,6 +76,9 @@ class AnswersTest(unittest.TestCase):
         ("is_password", ""),
         ("is_password", "a\tb"),
         ("is_video_driver_list", "nvidia nouveau"),
+        ("is_kernel", ""),
+        ("is_kernel", "linux linux-lts"),
+        ("is_kernel", "linux-rt"),
     ]
 
     def test_validators(self) -> None:
@@ -193,6 +197,42 @@ sfdisk --dump "$DISK"
         self.assertEqual(len(sizes), 3)
 
 
+class KernelTest(unittest.TestCase):
+    def test_nvidia_driver_fits_the_kernel(self) -> None:
+        for kernel, driver_packages in (
+            ("linux", {"nvidia-open"}),
+            ("linux-lts", {"nvidia-open-lts"}),
+            ("linux-zen", {"nvidia-open-dkms", "linux-zen-headers"}),
+            ("linux-hardened", {"nvidia-open-dkms", "linux-hardened-headers"}),
+        ):
+            with self.subTest(kernel=kernel):
+                packages = run_bash("KERNEL=$1 VIDEO_DRIVERS=nvidia; list_packages", kernel).stdout.split()
+                kernel_packages = {name for name in packages if name.startswith(("linux", "nvidia"))}
+                self.assertEqual(
+                    kernel_packages, {kernel, "linux-firmware", "nvidia-utils"} | driver_packages
+                )
+
+    def test_boot_image_is_built_from_the_chosen_kernel(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            script = """
+TARGET=$1 KERNEL=linux-zen KERNEL_IMAGE=/efi/EFI/Linux/arch-linux-zen.efi
+format_root_options() { :; }
+configure_boot_image
+"""
+            result = run_bash(script, directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            presets = list(Path(directory, "etc/mkinitcpio.d").iterdir())
+            self.assertEqual([preset.name for preset in presets], ["linux-zen.preset"])
+            self.assertEqual(
+                presets[0].read_text().splitlines(),
+                [
+                    'ALL_kver="/boot/vmlinuz-linux-zen"',
+                    "PRESETS=('default')",
+                    'default_uki="/efi/EFI/Linux/arch-linux-zen.efi"',
+                ],
+            )
+
+
 class VolumeKeyTest(unittest.TestCase):
     UUID = "92a0a1fe-2b63-487a-80d9-59d8f4410bd5"
     VOLUME_KEY = (
@@ -230,6 +270,7 @@ class DryRunTest(unittest.TestCase):
 find_disks() {{ echo {disk}; }}
 read_disk_bytes() {{ echo $((200 * GIB)); }}
 check_network() {{ :; }}
+are_boot_files_signed() {{ echo "signed image: $KERNEL_IMAGE"; }}
 """
         answers = {
             "DISK": disk,
@@ -261,6 +302,14 @@ check_network() {{ :; }}
                 self.assertNotIn(self.PASSWORD, result.stdout + result.stderr)
                 self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
                 self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    def test_chosen_kernel_is_installed(self) -> None:
+        result = self.install_in_dry_run(KERNEL="linux-lts")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(" linux-lts ", result.stdout)
+        self.assertNotIn(" linux ", result.stdout)
+        self.assertIn("signed image: /efi/EFI/Linux/arch-linux-lts.efi", result.stdout)
+        self.assertIn("/mnt/etc/mkinitcpio.d/linux-lts.preset", result.stdout)
 
     def test_root_is_locked_without_a_password(self) -> None:
         for password, is_locked in (("", True), (self.ROOT_PASSWORD, False)):

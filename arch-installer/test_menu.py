@@ -205,6 +205,14 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*"rp", "enter", *"rp", "enter")
             await self.open_item(pilot, "Host name")
             await pilot.press("ctrl+u", *"pc", "enter")
+            await self.open_item(pilot, "Kernel")
+            await pilot.press("down", "down", "down")
+            await pilot.pause()
+            self.assertIn("Harder to attack", self.read_screen(app))
+            await pilot.press("enter")
+            await self.open_item(pilot, "Swap")
+            self.assertIn("linux-hardened cannot", self.read_screen(app))
+            await pilot.press("escape")
             await self.open_item(pilot, "Video drivers")
             await pilot.press(*"virtual", "enter", "escape")
             await self.open_item(pilot, "Secure Boot")
@@ -222,6 +230,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
                 "DISK=vda",
                 "SYSTEM_GIB=110",
                 "SWAP_GIB=15",
+                "KERNEL=linux-hardened",
                 "VIDEO_DRIVERS=amd virtual",
                 "SECURE_BOOT=no",
             ]

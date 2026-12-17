@@ -107,9 +107,10 @@ class MenuScreen(Screen):
         if item.name == "System size" and not app.computer.has_tpm:
             return create_text("Without a TPM 2 the system, the home and the swap share one encrypted partition.")
         choice = app.answers.disk_choice
+        explanation = app.explain_swap() if item.name == "Swap" else item.explanation
         if item.name in ("System size", "Swap") and choice is None:
-            return create_text(f"Choose the disk first.\n\n{item.explanation}")
-        return create_text(item.explanation)
+            return create_text(f"Choose the disk first.\n\n{explanation}")
+        return create_text(explanation)
 
     def create_drawings(self, item: Item) -> list[Static]:
         answers = self.app.answers

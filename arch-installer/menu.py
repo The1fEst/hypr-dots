@@ -165,6 +165,15 @@ class InstallerApp(App[ExitAction]):
             return self.steps.resumption
         return self.steps.conversion if system.can_start else self.steps.stranded_conversion
 
+    def explain_swap(self) -> str:
+        text = "GiB for the swap file on the system partition, 0 for none. "
+        kernel = self.answers.kernel
+        if not self.is_conversion and not kernel.can_hibernate:
+            return f"{text}The kernel {kernel.name} cannot hibernate, so the file only has to relieve the memory."
+        return (
+            f"{text}To hibernate it has to hold the memory in use, with an NVIDIA card its video memory too."
+        )
+
     def explain_secure_boot(self) -> str:
         reason = (
             "Without Secure Boot a thief who has the whole computer can read the system partition and try out "

@@ -434,8 +434,8 @@ configure_boot_image() {
   fi
   mkdir -p "$TARGET"/etc/{kernel,mkinitcpio.conf.d,mkinitcpio.d} "$(dirname "$TARGET$KERNEL_IMAGE")"
   printf 'MODULES=(%s)\nHOOKS=(%s)\n' "$modules" "$hooks" >"$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
-  cat >"$TARGET/etc/mkinitcpio.d/linux.preset" <<PRESET
-ALL_kver="/boot/vmlinuz-linux"
+  cat >"$TARGET/etc/mkinitcpio.d/$KERNEL.preset" <<PRESET
+ALL_kver="/boot/vmlinuz-$KERNEL"
 PRESETS=('default')
 default_uki="$KERNEL_IMAGE"
 PRESET
@@ -448,10 +448,19 @@ CONSOLE
   echo "$root_options quiet" >"$TARGET/etc/kernel/cmdline"
 }
 
-install_base() {
+list_nvidia_packages() {
+  case $KERNEL in
+    linux) echo nvidia-open ;;
+    linux-lts) echo nvidia-open-lts ;;
+    *) echo "nvidia-open-dkms $KERNEL-headers" ;;
+  esac
+  echo nvidia-utils libva-nvidia-driver
+}
+
+list_packages() {
   local driver
   local packages=(
-    base base-devel btrfs-progs dosfstools git greetd linux linux-firmware networkmanager sof-firmware
+    base base-devel btrfs-progs dosfstools git greetd "$KERNEL" linux-firmware networkmanager sof-firmware
     sudo tpm2-tss
   )
   case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
@@ -462,7 +471,7 @@ install_base() {
     case $driver in
       amd) packages+=(mesa vulkan-radeon) ;;
       intel) packages+=(mesa vulkan-intel intel-media-driver) ;;
-      nvidia) packages+=(nvidia-open nvidia-utils libva-nvidia-driver) ;;
+      nvidia) packages+=($(list_nvidia_packages)) ;;
       nouveau) packages+=(mesa vulkan-nouveau) ;;
       virtual) packages+=(mesa vulkan-virtio) ;;
     esac
@@ -470,6 +479,13 @@ install_base() {
   if [[ $SECURE_BOOT == yes ]]; then
     packages+=(sbctl)
   fi
+  printf '%s\n' "${packages[@]}"
+}
+
+install_base() {
+  local names packages
+  names=$(list_packages)
+  mapfile -t packages <<<"$names"
   systemctl start pacman-init.service || true
   pacman -Sy --needed --noconfirm archlinux-keyring
   pacstrap -K "$TARGET" "${packages[@]}"

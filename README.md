@@ -82,14 +82,27 @@ removes the partitions it added.
 
 | Part | Setup |
 |---|---|
-| EFI system partition | 1 GiB on `/efi`, with systemd-boot and a unified kernel image, `EFI/Linux/arch-linux.efi` |
+| EFI system partition | 1 GiB on `/efi`, with systemd-boot and a unified kernel image, `EFI/Linux/arch-<kernel>.efi` |
+| Kernel | `linux`, or one of the [others](#kernels) |
 | System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
 | Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
 | Login | the proscenio login screen on greetd |
-| Hibernation | works when the swap file holds the memory in use, with an NVIDIA card also its video memory |
+| Hibernation | works, except with `linux-hardened`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |
 
 Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as another subvolume.
+
+### Kernels
+
+| Kernel | What it is for | NVIDIA driver |
+|---|---|---|
+| `linux` | every computer | `nvidia-open` |
+| `linux-lts` | few changes and long support | `nvidia-open-lts` |
+| `linux-zen` | a desktop that answers quickly, games | `nvidia-open-dkms`, built on the computer at each update |
+| `linux-hardened` | more protection against attacks, at some speed | `nvidia-open-dkms`, built on the computer at each update |
+
+`linux-hardened` is built without hibernation and lets only root create user namespaces, which the sandboxes
+of Flatpak and Steam need. `kernel.unprivileged_userns_clone=1` in a file in `/etc/sysctl.d` allows them.
 
 ### What the encryption protects
 

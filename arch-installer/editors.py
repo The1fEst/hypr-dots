@@ -387,7 +387,6 @@ class SizeEditor(Editor):
     HINTS = "type a number or {arrows}   Enter take   Esc back"
     BINDINGS = [Binding("up", "step(1)", show=False), Binding("down", "step(-1)", show=False)]
     STEP_GIB = 1
-    EXPLANATION = ""
 
     def create_controls(self) -> Iterable[Widget]:
         yield Field(PlainInput(str(self.read_size())))
@@ -395,10 +394,13 @@ class SizeEditor(Editor):
         yield Static(id="drawing")
 
     def create_texts(self) -> Iterable[Widget]:
-        yield Static(create_text(self.EXPLANATION), classes="note")
+        yield Static(create_text(self.explain()), classes="note")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
+
+    def explain(self) -> str:
+        raise NotImplementedError
 
     def read_size(self) -> int:
         raise NotImplementedError
@@ -445,6 +447,9 @@ class SystemSizeEditor(SizeEditor):
         "The two cannot borrow space from each other later."
     )
 
+    def explain(self) -> str:
+        return self.EXPLANATION
+
     def read_size(self) -> int:
         return self.answers.system_gib
 
@@ -457,10 +462,8 @@ class SystemSizeEditor(SizeEditor):
 
 
 class SwapEditor(SizeEditor):
-    EXPLANATION = (
-        "GiB for the swap file on the system partition, 0 for none. To hibernate it has to hold the memory in "
-        "use, with an NVIDIA card its video memory too."
-    )
+    def explain(self) -> str:
+        return self.menu.explain_swap()
 
     def read_size(self) -> int:
         return self.answers.swap_gib
@@ -605,6 +608,17 @@ class HostNameEditor(FormEditor):
 
     def find_error(self, values: dict[str, str]) -> str:
         return rules.check_host_name(values["host_name"])
+
+
+class KernelEditor(ChoiceEditor):
+    def list_entries(self) -> list[Entry]:
+        return [Entry(kernel.name, kernel.explanation, kernel) for kernel in rules.KERNELS]
+
+    def read_value(self) -> rules.Kernel:
+        return self.answers.kernel
+
+    def replace_value(self, value: rules.Kernel) -> None:
+        self.answers.kernel = value
 
 
 class SecureBootEditor(ChoiceEditor):

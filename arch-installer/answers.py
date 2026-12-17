@@ -26,6 +26,33 @@ VIDEO_DRIVERS = {
 
 
 @dataclass(frozen=True)
+class Kernel:
+    name: str
+    explanation: str
+    can_hibernate: bool = True
+
+
+KERNELS = (
+    Kernel("linux", "The current kernel of Arch Linux, for every computer."),
+    Kernel(
+        "linux-lts",
+        "The long-term kernel, which changes little and gets fixes for years. It may not know the newest hardware.",
+    ),
+    Kernel(
+        "linux-zen",
+        "Tuned for a desktop that answers quickly and for games, at the cost of throughput. An NVIDIA driver is "
+        "built on this computer, at each update too.",
+    ),
+    Kernel(
+        "linux-hardened",
+        "Harder to attack, and slower. It cannot hibernate, and the sandboxes of Flatpak and Steam do not start "
+        "with its settings. An NVIDIA driver is built on this computer, at each update too.",
+        can_hibernate=False,
+    ),
+)
+
+
+@dataclass(frozen=True)
 class Partition:
     name: str
     size_bytes: int
@@ -118,6 +145,7 @@ class Answers:
     disk_choice: DiskChoice | None = None
     system_gib: int = DEFAULT_SYSTEM_GIB
     swap_gib: int = 0
+    kernel: Kernel = KERNELS[0]
     video_drivers: list[str] = field(default_factory=list)
     wants_secure_boot: bool = False
     recovery_key: str = ""
@@ -312,6 +340,7 @@ def format_answers(answers: Answers, computer: Computer) -> str:
         "DISK_SPACE": "installed" if choice.is_installed else "whole" if choice.is_whole else "free",
         "SYSTEM_GIB": answers.system_gib,
         "SWAP_GIB": answers.swap_gib,
+        "KERNEL": answers.kernel.name,
         "VIDEO_DRIVERS": " ".join(answers.video_drivers),
         "SECURE_BOOT": "yes" if answers.has_secure_boot else "no",
         "RECOVERY_KEY": answers.recovery_key,

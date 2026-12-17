@@ -1,3 +1,4 @@
+SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened)
 SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
 PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
 KEYBOARD_LAYOUTS=us
@@ -15,12 +16,14 @@ DISK=
 DISK_SPACE=whole
 SYSTEM_GIB=
 SWAP_GIB=0
+KERNEL=linux
 VIDEO_DRIVERS=
 SECURE_BOOT=no
 RECOVERY_KEY=
 ANSWER_NAMES=(
   KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD ROOT_PASSWORD
-  USE_TPM DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB VIDEO_DRIVERS SECURE_BOOT RECOVERY_KEY
+  USE_TPM DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB KERNEL VIDEO_DRIVERS SECURE_BOOT
+  RECOVERY_KEY
 )
 
 print_help() {
@@ -57,6 +60,7 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
   LOCALE              [en_US.UTF-8]
   TIME_ZONE           [UTC]
   HOST_NAME           [arch]
+  KERNEL              linux, linux-lts, linux-zen or linux-hardened [linux]
   VIDEO_DRIVERS       one or more of amd intel nvidia nouveau virtual [detected]
   SECURE_BOOT         yes or no [no]
 
@@ -133,6 +137,11 @@ is_disk_name() {
 
 is_size() {
   [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] || reject "Use a whole number of GiB."
+}
+
+is_kernel() {
+  [[ -n $1 && " ${SUPPORTED_KERNELS[*]} " == *" $1 "* && $1 != *" "* ]] ||
+    reject "Use one of: ${SUPPORTED_KERNELS[*]}"
 }
 
 is_video_driver_list() {
@@ -212,6 +221,7 @@ check_answers() {
   check_answer DISK is_disk_name
   check_answer DISK_SPACE is_disk_space
   check_answer SWAP_GIB is_size
+  check_answer KERNEL is_kernel
   check_answer VIDEO_DRIVERS is_video_driver_list
   check_answer SECURE_BOOT is_yes_or_no
   check_answer RECOVERY_KEY is_recovery_key
@@ -221,6 +231,7 @@ check_answers() {
   HOME_MAPPING=home-$USER_NAME
   HOME_DIRECTORY=$TARGET/home/$USER_NAME
   TARGET_MAPPINGS=("$HOME_MAPPING" "$SYSTEM_MAPPING")
+  KERNEL_IMAGE=/efi/EFI/Linux/arch-$KERNEL.efi
   SECTOR_SIZE=$(read_sector_size "$DISK")
   SPACE_BYTES=$(read_disk_bytes "$DISK")
   if [[ $DISK_SPACE == free ]]; then

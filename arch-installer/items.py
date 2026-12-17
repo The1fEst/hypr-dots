@@ -8,6 +8,7 @@ from editors import (
     DiskEditor,
     Editor,
     HostNameEditor,
+    KernelEditor,
     KeyboardEditor,
     LocaleEditor,
     PasswordEditor,
@@ -78,7 +79,7 @@ DISK_ITEM = Item(
     DiskEditor,
 )
 SYSTEM_SIZE_ITEM = Item("System size", read_system_size, SystemSizeEditor.EXPLANATION, SystemSizeEditor)
-SWAP_ITEM = Item("Swap", read_swap, SwapEditor.EXPLANATION, SwapEditor)
+SWAP_ITEM = Item("Swap", read_swap, "", SwapEditor)
 SECURE_BOOT_ITEM = Item(
     "Secure Boot", lambda app: "yes" if app.answers.has_secure_boot else "no", "", SecureBootEditor
 )
@@ -125,6 +126,12 @@ ITEMS = [
         lambda app: app.answers.host_name,
         "The name of this computer in the network.",
         HostNameEditor,
+    ),
+    Item(
+        "Kernel",
+        lambda app: app.answers.kernel.name,
+        "The Linux kernel of the new system.",
+        KernelEditor,
     ),
     Item(
         "Video drivers",

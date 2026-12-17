@@ -1,9 +1,12 @@
 import json
+import subprocess
 import unittest
 from dataclasses import asdict
+from pathlib import Path
 
 from answers import (
     GIB,
+    KERNELS,
     Answers,
     Computer,
     Disk,
@@ -25,6 +28,7 @@ from answers import (
 )
 from catalog import Layout
 
+DIRECTORY = Path(__file__).resolve().parent
 US = Layout("us", "", "English (US)")
 DE = Layout("de", "", "German")
 RU = Layout("ru", "", "Russian", has_latin_letters=False)
@@ -154,6 +158,14 @@ class AnswersTest(unittest.TestCase):
         for line in ("KEYBOARD_LAYOUTS=us,ru", "KEYBOARD_VARIANTS=,phonetic", "USER_PASSWORD=a=b", "DISK=vda"):
             self.assertIn(line, lines)
         self.assertIn("USE_TPM=yes", lines)
+        self.assertIn("KERNEL=linux", lines)
+
+    def test_kernels_are_those_of_the_installer(self) -> None:
+        script = 'source "$1"; printf "%s\\n" "${SUPPORTED_KERNELS[@]}"'
+        result = subprocess.run(
+            ["bash", "-c", script, "test", DIRECTORY / "answers.sh"], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(result.stdout.splitlines(), [kernel.name for kernel in KERNELS])
 
 
 if __name__ == "__main__":
