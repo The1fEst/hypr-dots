@@ -113,6 +113,7 @@ class Answers:
     host_name: str = "arch"
     user_name: str = ""
     user_password: str = ""
+    root_password: str = ""
     disk_password: str = ""
     disk_choice: DiskChoice | None = None
     system_gib: int = DEFAULT_SYSTEM_GIB
@@ -304,6 +305,7 @@ def format_answers(answers: Answers, computer: Computer) -> str:
         "HOST_NAME": answers.host_name,
         "USER_NAME": answers.user_name,
         "USER_PASSWORD": answers.user_password,
+        "ROOT_PASSWORD": answers.root_password,
         "USE_TPM": "yes" if computer.has_tpm else "no",
         "DISK_PASSWORD": answers.disk_password,
         "DISK": choice.disk.name,

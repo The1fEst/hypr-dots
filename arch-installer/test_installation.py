@@ -217,10 +217,14 @@ find_volume_key_id partition cryptroot key
         self.assertEqual(result.stdout, self.ID + "\n", result.stderr)
 
 
+@unittest.skipUnless(
+    any((path / "device").exists() for path in Path("/sys/block").iterdir()), "needs a disk to name"
+)
 class DryRunTest(unittest.TestCase):
     PASSWORD = "top-secret-password"
+    ROOT_PASSWORD = "other-secret-password"
 
-    def install_in_dry_run(self, use_tpm: str) -> subprocess.CompletedProcess:
+    def install_in_dry_run(self, **changed_answers: str) -> subprocess.CompletedProcess:
         disk = next(path.name for path in Path("/sys/block").iterdir() if (path / "device").exists())
         overrides = f"""
 find_disks() {{ echo {disk}; }}
@@ -229,28 +233,25 @@ check_network() {{ :; }}
 """
         answers = {
             "DISK": disk,
-            "USE_TPM": use_tpm,
+            "USE_TPM": "yes",
             "SYSTEM_GIB": "100",
             "USER_NAME": "ann",
             "USER_PASSWORD": self.PASSWORD,
             "RECOVERY_KEY": RECOVERY_KEY,
             "VIDEO_DRIVERS": "virtual",
             "SECURE_BOOT": "yes",
-        }
+        } | changed_answers
         with tempfile.NamedTemporaryFile("w") as file:
             file.writelines(f"{name}={value}\n" for name, value in answers.items())
             file.flush()
             script = f'source "{DIRECTORY}/dry-run.sh"\n{overrides}\ninstall_system "$1"'
             return run_bash(script, file.name)
 
-    @unittest.skipUnless(
-        any((path / "device").exists() for path in Path("/sys/block").iterdir()), "needs a disk to name"
-    )
     def test_prints_every_step_and_no_secret(self) -> None:
         steps = run_bash('printf "%s\\n" "${STEPS[@]%:*}"').stdout.splitlines()
         for use_tpm, volume_count in (("yes", 2), ("no", 1)):
             with self.subTest(use_tpm=use_tpm):
-                result = self.install_in_dry_run(use_tpm)
+                result = self.install_in_dry_run(USE_TPM=use_tpm)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 titles = [line[4:] for line in result.stdout.splitlines() if line.startswith("==> ")]
                 self.assertEqual(
@@ -260,6 +261,20 @@ check_network() {{ :; }}
                 self.assertNotIn(self.PASSWORD, result.stdout + result.stderr)
                 self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
                 self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    def test_root_is_locked_without_a_password(self) -> None:
+        for password, is_locked in (("", True), (self.ROOT_PASSWORD, False)):
+            with self.subTest(is_locked=is_locked):
+                result = self.install_in_dry_run(ROOT_PASSWORD=password)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual("passwd --lock root" in result.stdout, is_locked)
+                self.assertEqual(result.stdout.count("chpasswd"), 1 if is_locked else 2)
+                self.assertNotIn(self.ROOT_PASSWORD, result.stdout + result.stderr)
+
+    def test_root_password_is_checked(self) -> None:
+        result = self.install_in_dry_run(ROOT_PASSWORD="a\tb")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ROOT_PASSWORD: A password has", result.stdout)
 
 
 if __name__ == "__main__":

@@ -201,6 +201,8 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("up", "enter")
             await self.open_item(pilot, "Swap")
             await pilot.press("down", "enter")
+            await self.open_item(pilot, "Root password")
+            await pilot.press(*"rp", "enter", *"rp", "enter")
             await self.open_item(pilot, "Host name")
             await pilot.press("ctrl+u", *"pc", "enter")
             await self.open_item(pilot, "Video drivers")
@@ -216,6 +218,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
                 "HOST_NAME=pc",
                 "USER_NAME=ann",
                 "USER_PASSWORD=pw",
+                "ROOT_PASSWORD=rp",
                 "DISK=vda",
                 "SYSTEM_GIB=110",
                 "SWAP_GIB=15",
@@ -274,6 +277,14 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("The two passwords differ", self.read_screen(app))
             await pilot.press("escape")
             self.assertEqual(app.answers.user_name, "")
+            await self.open_item(pilot, "Root password")
+            await pilot.press(*"one", "enter", "enter")
+            self.assertIn("The two passwords differ", self.read_screen(app))
+            await pilot.press(*"one", "shift+tab", "ctrl+u", "enter", "enter")
+            self.assertIn("The two passwords differ", self.read_screen(app))
+            await pilot.press("ctrl+u", "enter")
+            self.assertEqual(app.answers.root_password, "")
+            self.assertIn("Root password locked", self.read_screen(app))
             await self.open_item(pilot, "Disk")
             await pilot.press("enter")
             await self.open_item(pilot, "System size")

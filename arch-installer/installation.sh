@@ -145,7 +145,7 @@ finish() {
   trap - EXIT
   trap '' INT TERM HUP PIPE
   set +e
-  unset USER_PASSWORD DISK_PASSWORD RECOVERY_KEY
+  unset USER_PASSWORD ROOT_PASSWORD DISK_PASSWORD RECOVERY_KEY
   rm -f "$KEY_FILE"
   is_released=1
   if ((${#TARGET_MAPPINGS[@]})); then
@@ -523,8 +523,12 @@ configure_system() {
   run_in_target chown -R "$USER_NAME:$USER_NAME" "/home/$USER_NAME"
   chmod 700 "$HOME_DIRECTORY"
   printf '%s:%s\n' "$USER_NAME" "$USER_PASSWORD" | run_in_target chpasswd
-  unset USER_PASSWORD DISK_PASSWORD RECOVERY_KEY
-  run_in_target passwd --lock root
+  if [[ -n $ROOT_PASSWORD ]]; then
+    printf 'root:%s\n' "$ROOT_PASSWORD" | run_in_target chpasswd
+  else
+    run_in_target passwd --lock root
+  fi
+  unset USER_PASSWORD ROOT_PASSWORD DISK_PASSWORD RECOVERY_KEY
   (umask 0337 && echo '%wheel ALL=(ALL:ALL) ALL' >"$TARGET/etc/sudoers.d/wheel")
   run_in_target systemctl enable NetworkManager.service systemd-timesyncd.service systemd-boot-update.service
 }

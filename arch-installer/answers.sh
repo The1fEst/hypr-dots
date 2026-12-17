@@ -8,6 +8,7 @@ TIME_ZONE=UTC
 HOST_NAME=arch
 USER_NAME=
 USER_PASSWORD=
+ROOT_PASSWORD=
 USE_TPM=
 DISK_PASSWORD=
 DISK=
@@ -18,8 +19,8 @@ VIDEO_DRIVERS=
 SECURE_BOOT=no
 RECOVERY_KEY=
 ANSWER_NAMES=(
-  KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD USE_TPM
-  DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB VIDEO_DRIVERS SECURE_BOOT RECOVERY_KEY
+  KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD ROOT_PASSWORD
+  USE_TPM DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB VIDEO_DRIVERS SECURE_BOOT RECOVERY_KEY
 )
 
 print_help() {
@@ -46,6 +47,7 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
   SWAP_GIB            the size of the swap file on the system partition [0]
   USER_NAME           the user
   USER_PASSWORD       the password of the user, which opens the home too with USE_TPM=yes
+  ROOT_PASSWORD       the password of root, which is locked without one []
   DISK_PASSWORD       with USE_TPM=no only [USER_PASSWORD]
   RECOVERY_KEY        eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens
   KEYBOARD_LAYOUTS    XKB layouts in their order, such as us,ru; the login screen starts with the
@@ -202,6 +204,9 @@ check_answers() {
   check_answer HOST_NAME is_host_name
   check_answer USER_NAME is_user_name
   check_answer USER_PASSWORD is_password
+  if [[ -n $ROOT_PASSWORD ]]; then
+    check_answer ROOT_PASSWORD is_password
+  fi
   check_answer DISK_PASSWORD is_password
   check_answer USE_TPM is_yes_or_no
   check_answer DISK is_disk_name

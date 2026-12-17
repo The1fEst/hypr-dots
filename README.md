@@ -87,7 +87,7 @@ removes the partitions it added.
 | Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
 | Login | the proscenio login screen on greetd |
 | Hibernation | works when the swap file holds the memory in use, with an NVIDIA card also its video memory |
-| Users | the user is in `wheel` and uses sudo with a password; root is locked |
+| Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |
 
 Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as another subvolume.
 

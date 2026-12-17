@@ -12,6 +12,7 @@ from editors import (
     LocaleEditor,
     PasswordEditor,
     RecoveryKeyEditor,
+    RootPasswordEditor,
     SecureBootEditor,
     SwapEditor,
     SystemSizeEditor,
@@ -110,8 +111,14 @@ ITEMS = [
     Item(
         "User",
         lambda app: app.answers.user_name or "required",
-        "Your name and password. Root stays locked, sudo asks for your password.",
+        "Your name and password, which sudo asks for too.",
         UserEditor,
+    ),
+    Item(
+        "Root password",
+        lambda app: "password given" if app.answers.root_password else "locked",
+        RootPasswordEditor.EXPLANATION,
+        RootPasswordEditor,
     ),
     Item(
         "Host name",

@@ -549,6 +549,28 @@ class UserEditor(FormEditor):
         return error
 
 
+class RootPasswordEditor(FormEditor):
+    EXPLANATION = (
+        "Root is locked without a password, and sudo does its work. With one, root can also log in on a text "
+        "console and in the emergency mode of the installed system."
+    )
+
+    def list_fields(self) -> list[tuple[str, str, bool]]:
+        return [
+            ("root_password", "Root password, empty to lock root", True),
+            ("root_password_repeated", "Root password again", True),
+        ]
+
+    def explain(self) -> str:
+        return self.EXPLANATION
+
+    def find_error(self, values: dict[str, str]) -> str:
+        password, repeated_password = values["root_password"], values["root_password_repeated"]
+        if password:
+            return rules.check_password(password, repeated_password)
+        return "The two passwords differ." if repeated_password else ""
+
+
 class PasswordEditor(FormEditor):
     HINTS = "Enter take   Esc back"
 
