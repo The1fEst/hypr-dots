@@ -1,6 +1,8 @@
 SUPPORTED_ENCRYPTIONS=(home tpm password none)
 SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-eac linux-cachyos-lts)
 SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
+SUPPORTED_APPLICATIONS=(bluetooth print firewall)
+SUPPORTED_FONTS=(ttf-liberation ttf-dejavu)
 PACKAGE_ACCOUNTS=(avahi cups geoclue git greeter i2c nvidia-persistenced pcscd seat)
 KEYBOARD_LAYOUTS=us
 KEYBOARD_VARIANTS=
@@ -19,12 +21,14 @@ SYSTEM_GIB=
 SWAP_GIB=0
 KERNEL=linux
 VIDEO_DRIVERS=
+APPLICATIONS="${SUPPORTED_APPLICATIONS[*]}"
+FONTS=
 SECURE_BOOT=no
 RECOVERY_KEY=
 ANSWER_NAMES=(
   KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD ROOT_PASSWORD
-  ENCRYPTION DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB KERNEL VIDEO_DRIVERS SECURE_BOOT
-  RECOVERY_KEY
+  ENCRYPTION DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB KERNEL VIDEO_DRIVERS APPLICATIONS FONTS
+  SECURE_BOOT RECOVERY_KEY
 )
 
 print_help() {
@@ -69,6 +73,11 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
                       linux-cachyos-lts; the last three also add the repositories of CachyOS, and
                       linux-cachyos-eac needs a TPM 2 and SECURE_BOOT=yes [linux]
   VIDEO_DRIVERS       one or more of amd intel nvidia nouveau virtual [detected]
+  APPLICATIONS        none or more of bluetooth print firewall, separated by spaces: Bluetooth on,
+                      printing with cups, and the ufw firewall on; empty for none
+                      [bluetooth print firewall]
+  FONTS               none or more of ttf-liberation ttf-dejavu, separated by spaces:
+                      fonts to install besides the ones of the desktop []
   SECURE_BOOT         yes or no [no]
 
 With DISK_SPACE=installed only DISK, SYSTEM_GIB, SWAP_GIB, USER_PASSWORD, SECURE_BOOT and
@@ -177,6 +186,28 @@ is_video_driver_list() {
     reject "Name nvidia or nouveau, the nvidia driver blocks nouveau."
 }
 
+is_list_of() {
+  local item items
+  read -ra items <<<"$2"
+  for item in "${items[@]}"; do
+    [[ " $1 " == *" $item "* ]] || return 1
+  done
+}
+
+is_application_list() {
+  is_list_of "${SUPPORTED_APPLICATIONS[*]}" "$1" ||
+    reject "Name none or more of these, separated by spaces: ${SUPPORTED_APPLICATIONS[*]}"
+}
+
+is_font_list() {
+  is_list_of "${SUPPORTED_FONTS[*]}" "$1" ||
+    reject "Name none or more of these, separated by spaces: ${SUPPORTED_FONTS[*]}"
+}
+
+has_application() {
+  [[ " $APPLICATIONS " == *" $1 "* ]]
+}
+
 is_recovery_key() {
   [[ $1 =~ ^([cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}$ ]] ||
     reject "Use eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens."
@@ -243,6 +274,8 @@ check_answers() {
   check_answer SWAP_GIB is_size
   check_answer KERNEL is_kernel
   check_answer VIDEO_DRIVERS is_video_driver_list
+  check_answer APPLICATIONS is_application_list
+  check_answer FONTS is_font_list
   check_answer SECURE_BOOT is_yes_or_no
   if [[ $ENCRYPTION != none ]]; then
     check_answer RECOVERY_KEY is_recovery_key

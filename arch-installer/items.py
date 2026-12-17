@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import answers as rules
 from answers import DiskChoice
 from editors import (
+    ApplicationEditor,
     DiskEditor,
     Editor,
     EncryptionEditor,
@@ -66,6 +67,18 @@ def read_password(app: "InstallerApp") -> str:
 def read_installation(app: "InstallerApp") -> str:
     missing_count = len(rules.find_missing_items(app.answers))
     return f"{missing_count} missing" if missing_count else "ready"
+
+
+def read_applications(app: "InstallerApp") -> str:
+    count = len(app.answers.applications)
+    if count == len(rules.APPLICATIONS):
+        value = "all"
+    else:
+        value = f"{count} of {len(rules.APPLICATIONS)}" if count else "none"
+    font_count = len(app.answers.fonts)
+    if font_count:
+        value += f", {font_count} font{'s' if font_count > 1 else ''}"
+    return value
 
 
 def read_keyboard(app: "InstallerApp") -> str:
@@ -146,6 +159,12 @@ ITEMS = [
         "The drivers for the graphics cards that were found.",
         VideoDriverEditor,
         has_search=True,
+    ),
+    Item(
+        "Applications",
+        read_applications,
+        "Bluetooth, printing, the firewall and more fonts. Sound (PipeWire) is always installed, the desktop needs it.",
+        ApplicationEditor,
     ),
     SECURE_BOOT_ITEM,
     Item("Install", read_installation, "", None),

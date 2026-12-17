@@ -164,8 +164,10 @@ check_computer() {
   HOME_DIRECTORY=$TARGET/home/${USER_NAME:-}
   TABLE_BACKUP=$SCRATCH/partition-table.dump
   mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system,ufw} "$TARGET/var/log"
-  if [[ $DISK_SPACE != installed ]]; then
+  if [[ $DISK_SPACE != installed ]] && has_application print; then
     echo "hosts: files dns" >"$TARGET/etc/nsswitch.conf"
+  fi
+  if [[ $DISK_SPACE != installed ]] && has_application firewall; then
     echo "ENABLED=no" >"$TARGET/etc/ufw/ufw.conf"
   fi
   if is_eac_kernel; then

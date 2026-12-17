@@ -552,9 +552,12 @@ list_nvidia_packages() {
 list_packages() {
   local driver
   local packages=(
-    base base-devel btrfs-progs cups dosfstools git greetd "$KERNEL" linux-firmware mkinitcpio
-    networkmanager nss-mdns sof-firmware sudo tpm2-tss ufw
+    base base-devel btrfs-progs dosfstools git greetd "$KERNEL" linux-firmware mkinitcpio
+    networkmanager sof-firmware sudo tpm2-tss ufw $FONTS
   )
+  if has_application print; then
+    packages+=(cups cups-pk-helper nss-mdns system-config-printer)
+  fi
   case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
     GenuineIntel) packages+=(intel-ucode) ;;
     AuthenticAMD) packages+=(amd-ucode) ;;
@@ -640,15 +643,21 @@ write_fstab() {
 }
 
 configure_services() {
-  sed -i -E '/^hosts:/ s/ (resolve|files|dns)/ mdns_minimal [NOTFOUND=return] \1/' "$TARGET/etc/nsswitch.conf"
-  grep '^hosts:.* mdns_minimal ' "$TARGET/etc/nsswitch.conf" >/dev/null ||
-    fail "/etc/nsswitch.conf does not have the line to add mdns_minimal to."
-  # ufw enable would load the rules into the kernel of the ISO, whose network arch-chroot shares.
-  sed -i 's/^ENABLED=.*/ENABLED=yes/' "$TARGET/etc/ufw/ufw.conf"
-  grep -x 'ENABLED=yes' "$TARGET/etc/ufw/ufw.conf" >/dev/null ||
-    fail "/etc/ufw/ufw.conf does not have the line that turns ufw on."
-  run_in_target systemctl enable NetworkManager.service systemd-timesyncd.service systemd-boot-update.service \
-    avahi-daemon.service cups.path cups.socket ufw.service
+  local units=(NetworkManager.service systemd-timesyncd.service systemd-boot-update.service)
+  if has_application print; then
+    sed -i -E '/^hosts:/ s/ (resolve|files|dns)/ mdns_minimal [NOTFOUND=return] \1/' "$TARGET/etc/nsswitch.conf"
+    grep '^hosts:.* mdns_minimal ' "$TARGET/etc/nsswitch.conf" >/dev/null ||
+      fail "/etc/nsswitch.conf does not have the line to add mdns_minimal to."
+    units+=(avahi-daemon.service cups.path cups.socket)
+  fi
+  if has_application firewall; then
+    # ufw enable would load the rules into the kernel of the ISO, whose network arch-chroot shares.
+    sed -i 's/^ENABLED=.*/ENABLED=yes/' "$TARGET/etc/ufw/ufw.conf"
+    grep -x 'ENABLED=yes' "$TARGET/etc/ufw/ufw.conf" >/dev/null ||
+      fail "/etc/ufw/ufw.conf does not have the line that turns ufw on."
+    units+=(ufw.service)
+  fi
+  run_in_target systemctl enable "${units[@]}"
 }
 
 configure_system() {
@@ -688,6 +697,9 @@ RULE
   # gsettings saves nothing without a session bus and still reports success.
   run_as_user dbus-run-session -- "$clone/install.sh" all
   run_as_user "$clone/install.sh" login
+  if ! has_application bluetooth; then
+    run_in_target systemctl disable bluetooth.service
+  fi
   if [[ $KEYBOARD_LAYOUTS != us || -n $KEYBOARD_VARIANTS ]]; then
     printf 'hl.config({ input = { %s = "%s" } })\n' kb_layout "$KEYBOARD_LAYOUTS" kb_variant "$KEYBOARD_VARIANTS" |
       run_as_user tee .config/hypr/settings/keyboard.lua >/dev/null

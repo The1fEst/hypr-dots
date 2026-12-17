@@ -90,8 +90,7 @@ fails, it removes the partitions it added.
 | Home partition | btrfs on LUKS2, the home of the user on the rest of the disk |
 | Firmware | `linux-firmware`, and its Marvell, Mellanox, Netronome, LiquidIO or QLogic package when a kernel module of the ISO asks for it |
 | Login | the proscenio login screen on greetd |
-| Printing | `cups`, started when something prints, finds printers that need no driver with `avahi` and `nss-mdns` |
-| Firewall | `ufw`, which denies incoming connections apart from its default exceptions, such as ping and the replies of that search; `sudo ufw allow <port>` lets more in |
+| Applications | [what the menu offers](#applications), such as printing and the firewall |
 | Hibernation | works, except with `linux-hardened` and `linux-cachyos-eac`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |
 
@@ -101,6 +100,19 @@ A Wi-Fi hotspot needs two more rules, with the name of the Wi-Fi device for `wla
 The table shows the partitions of `home with your password`. The other choices of
 [encryption](#what-the-encryption-protects) have one partition for everything, with `@home` on `/home` as
 another subvolume.
+
+### Applications
+
+The menu row `Applications` and the names `APPLICATIONS` and `FONTS` of the answers file choose these:
+
+| Choice | On by default | What it adds |
+|---|---|---|
+| Bluetooth | yes | the service of `bluez` runs; without it, it stays off |
+| Print service | yes | `cups`, started when something prints, with `system-config-printer` and `cups-pk-helper` to add a printer; `avahi` and `nss-mdns` find printers that need no driver |
+| Firewall | yes | `ufw` on, which denies incoming connections apart from its default exceptions, such as ping and the replies of the printer search; `sudo ufw allow <port>` lets more in. Without it `ufw` stays installed and off |
+| Additional fonts | none | `ttf-liberation` and `ttf-dejavu`, each on its own |
+
+Sound (PipeWire) and `noto-fonts` are always installed.
 
 ### Kernels
 

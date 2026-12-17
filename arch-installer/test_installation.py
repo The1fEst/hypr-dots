@@ -76,6 +76,10 @@ class AnswersTest(unittest.TestCase):
         ("is_keyboard", "us "),
         ("is_password", "top secret ü"),
         ("is_video_driver_list", "amd nvidia"),
+        ("is_application_list", "bluetooth print firewall"),
+        ("is_application_list", ""),
+        ("is_font_list", "ttf-liberation ttf-dejavu"),
+        ("is_font_list", ""),
         ("is_encryption", "none"),
         ("is_kernel", "linux-lts"),
         ("is_kernel", "linux-cachyos-lts"),
@@ -95,6 +99,9 @@ class AnswersTest(unittest.TestCase):
         ("is_password", ""),
         ("is_password", "a\tb"),
         ("is_video_driver_list", "nvidia nouveau"),
+        ("is_application_list", "bluetooth sound"),
+        ("is_application_list", "bluetooth,print"),
+        ("is_font_list", "ttf-dejavu *"),
         ("is_encryption", ""),
         ("is_encryption", "home tpm"),
         ("is_encryption", "yes"),
@@ -116,6 +123,14 @@ class AnswersTest(unittest.TestCase):
             file.flush()
             result = run_bash('read_answers "$1"; printf "%s|%s" "$USER_PASSWORD" "$HOST_NAME"', file.name)
         self.assertEqual(result.stdout, " a=b $(id) \"'\\ |pc")
+
+    def test_empty_applications_stay_empty(self) -> None:
+        for file_text, expected in (("", "bluetooth print firewall|"), ("APPLICATIONS=\nFONTS=\n", "|")):
+            with self.subTest(file_text=file_text), tempfile.NamedTemporaryFile("w") as file:
+                file.write(file_text)
+                file.flush()
+                result = run_bash('read_answers "$1"; printf "%s|%s" "$APPLICATIONS" "$FONTS"', file.name)
+            self.assertEqual(result.stdout, expected)
 
     def test_unknown_name_is_refused(self) -> None:
         with tempfile.NamedTemporaryFile("w") as file:
@@ -255,6 +270,25 @@ list_packages
                 self.assertEqual(
                     kernel_packages, {kernel, "linux-firmware", "nvidia-utils"} | driver_packages
                 )
+
+    def test_applications_and_fonts_decide_about_packages(self) -> None:
+        script = """
+KERNEL=linux VIDEO_DRIVERS=virtual APPLICATIONS=$1 FONTS=$2
+list_wanted_firmware() { :; }
+list_packages
+"""
+        printer_packages = {"cups", "cups-pk-helper", "nss-mdns", "system-config-printer"}
+        for applications, fonts, expected in (
+            ("bluetooth print firewall", "", printer_packages),
+            ("bluetooth firewall", "", set()),
+            ("", "ttf-liberation ttf-dejavu", {"ttf-liberation", "ttf-dejavu"}),
+            ("print", "ttf-liberation", printer_packages | {"ttf-liberation"}),
+        ):
+            with self.subTest(applications=applications, fonts=fonts):
+                packages = set(run_bash(script, applications, fonts).stdout.split())
+                optional_packages = printer_packages | {"ttf-liberation", "ttf-dejavu"}
+                self.assertEqual(packages & optional_packages, expected)
+                self.assertIn("ufw", packages)
 
     def test_boot_image_is_built_from_the_chosen_kernel(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -559,19 +593,21 @@ grep -c sd-encrypt "$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
 
 class ServiceTest(unittest.TestCase):
     SCRIPT = """
-TARGET=$1
+TARGET=$1 APPLICATIONS=$2
 run_in_target() { echo "$*"; }
 configure_services
 """
 
-    def configure(self, hosts: str, ufw: str) -> tuple[subprocess.CompletedProcess, str, str]:
+    def configure(
+        self, hosts: str, ufw: str, applications: str = "bluetooth print firewall"
+    ) -> tuple[subprocess.CompletedProcess, str, str]:
         with tempfile.TemporaryDirectory() as directory:
             nsswitch_config = Path(directory, "etc/nsswitch.conf")
             ufw_config = Path(directory, "etc/ufw/ufw.conf")
             ufw_config.parent.mkdir(parents=True)
             nsswitch_config.write_text(hosts)
             ufw_config.write_text(ufw)
-            return run_bash(self.SCRIPT, directory), nsswitch_config.read_text(), ufw_config.read_text()
+            return run_bash(self.SCRIPT, directory, applications), nsswitch_config.read_text(), ufw_config.read_text()
 
     def test_printers_are_found_and_the_firewall_is_on(self) -> None:
         hosts = "passwd: files systemd\nhosts: mymachines {}resolve [!UNAVAIL=return] files myhostname dns\n"
@@ -579,7 +615,38 @@ configure_services
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(nsswitch_config, hosts.format("mdns_minimal [NOTFOUND=return] "))
         self.assertEqual(ufw_config, "# on\nENABLED=yes\nLOGLEVEL=low\n")
-        self.assertRegex(result.stdout, "^systemctl enable .* avahi-daemon.service cups.path cups.socket ufw.service\n$")
+        self.assertRegex(
+            result.stdout, "^systemctl enable .* avahi-daemon.service cups.path cups.socket ufw.service\n$"
+        )
+
+    def test_unchosen_services_are_left_alone(self) -> None:
+        hosts, ufw = "hosts: files dns\n", "ENABLED=no\n"
+        printed_hosts = "hosts: mdns_minimal [NOTFOUND=return] files dns\n"
+        for applications, expected_hosts, expected_ufw, units in (
+            ("print", printed_hosts, ufw, "avahi-daemon.service cups.path cups.socket"),
+            ("firewall", hosts, "ENABLED=yes\n", "ufw.service"),
+            ("bluetooth", hosts, ufw, "systemd-boot-update.service"),
+        ):
+            with self.subTest(applications=applications):
+                result, nsswitch_config, ufw_config = self.configure(hosts, ufw, applications)
+                self.assertEqual((nsswitch_config, ufw_config), (expected_hosts, expected_ufw))
+                self.assertRegex(result.stdout, f"^systemctl enable .*{units}\n$")
+                for unit in ("avahi-daemon.service", "cups.path", "cups.socket", "ufw.service"):
+                    self.assertEqual(unit in result.stdout, unit in units, result.stdout)
+
+    def test_bluetooth_is_turned_off_when_not_chosen(self) -> None:
+        script = """
+TARGET=$1 APPLICATIONS=$2 USER_NAME=ann KEYBOARD_LAYOUTS=us KEYBOARD_VARIANTS=
+mkdir -p "$TARGET/etc/sudoers.d"
+run_in_target() { echo "$*"; }
+run_as_user() { [[ $1 != sudo ]]; }
+install_desktop
+"""
+        for applications, is_disabled in (("bluetooth print", False), ("print firewall", True), ("", True)):
+            with self.subTest(applications=applications), tempfile.TemporaryDirectory() as directory:
+                result = run_bash(script, directory, applications)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "systemctl disable bluetooth.service\n" if is_disabled else "")
 
     def test_unexpected_files_are_refused(self) -> None:
         for hosts, ufw in (("passwd: files\n", "ENABLED=no\n"), ("hosts: files dns\n", "LOGLEVEL=low\n")):
@@ -752,6 +819,18 @@ has_usable_tpm() {{ :; }}
                 self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
                 self.assertNotRegex(result.stdout, "ufw (enable|allow)")
                 self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    def test_applications_decide_about_what_is_installed(self) -> None:
+        for applications, fonts in (("bluetooth print firewall", ""), ("", "ttf-dejavu"), ("firewall", "")):
+            with self.subTest(applications=applications):
+                result = self.install_in_dry_run(APPLICATIONS=applications, FONTS=fonts)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                output = result.stdout + result.stderr
+                self.assertEqual(" cups " in output, "print" in applications)
+                self.assertEqual("/mnt/etc/nsswitch.conf" in output, "print" in applications)
+                self.assertEqual("/mnt/etc/ufw/ufw.conf" in output, "firewall" in applications)
+                self.assertEqual(" ttf-dejavu" in output, bool(fonts))
+                self.assertEqual("systemctl disable bluetooth.service" in output, "bluetooth" not in applications)
 
     def test_encryption_decides_about_the_volumes(self) -> None:
         for encryption, device, tpm_count, has_home_subvolume, is_bound in (

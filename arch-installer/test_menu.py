@@ -394,6 +394,34 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("46 to 489 GiB", self.read_screen(app))
             self.assertEqual(app.answers.system_gib, 100)
 
+    async def test_applications_are_checked_in_lists(self) -> None:
+        app = self.create_app()
+        async with app.run_test(size=(80, 25)) as pilot:
+            self.assertEqual(app.answers.applications, ["bluetooth", "print", "firewall"])
+            await self.open_item(pilot, "Applications")
+            self.assertEqual(self.read_bars(app), ["[x] Bluetooth"])
+            await pilot.press("enter", "down")
+            self.assertEqual(app.answers.applications, ["print", "firewall"])
+            self.assertEqual(self.read_bars(app), ["[x] Print service"])
+            self.assertIn("CUPS, and a program", self.read_screen(app))
+            await pilot.press("up", "enter", "end")
+            self.assertEqual(app.answers.applications, ["bluetooth", "print", "firewall"])
+            self.assertEqual(self.read_bars(app), ["Additional fonts ►"])
+            await pilot.press("enter", "down", "enter", "enter")
+            self.assertEqual(app.answers.fonts, [])
+            await pilot.press("end", "enter")
+            self.assertEqual(app.answers.fonts, ["ttf-dejavu"])
+            self.assertEqual(self.read_bars(app), ["[x] ttf-dejavu"])
+            await pilot.press("escape")
+            self.assertEqual(self.read_bars(app), ["Additional fonts ►"])
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, screens.MenuScreen)
+            self.assertIn("all, 1 font", self.read_screen(app))
+            self.assertIn("PipeWire", self.read_screen(app))
+            self.assertEqual(app.answers.applications, ["bluetooth", "print", "firewall"])
+            self.assertEqual(app.answers.fonts, ["ttf-dejavu"])
+
     async def test_summary_names_what_is_erased(self) -> None:
         self.backend.is_dry_run = True
         app = self.create_app()

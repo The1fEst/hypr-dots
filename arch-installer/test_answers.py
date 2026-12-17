@@ -5,7 +5,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from answers import (
+    APPLICATIONS,
     ENCRYPTIONS,
+    FONTS,
     GIB,
     HOME_ENCRYPTION,
     KERNELS,
@@ -163,13 +165,24 @@ class AnswersTest(unittest.TestCase):
             self.assertIn(line, lines)
         self.assertIn("ENCRYPTION=home", lines)
         self.assertIn("KERNEL=linux", lines)
+        self.assertIn("APPLICATIONS=bluetooth print firewall", lines)
+        self.assertIn("FONTS=", lines)
+        answers.applications, answers.fonts = ["print"], ["ttf-liberation", "ttf-dejavu"]
+        lines = format_answers(answers).splitlines()
+        self.assertIn("APPLICATIONS=print", lines)
+        self.assertIn("FONTS=ttf-liberation ttf-dejavu", lines)
 
     def test_encryptions_without_a_tpm(self) -> None:
         self.assertEqual([encryption.name for encryption in list_encryptions(has_tpm=False)], ["password", "none"])
         self.assertEqual(list_encryptions(has_tpm=True), list(ENCRYPTIONS))
 
     def test_choices_are_those_of_the_installer(self) -> None:
-        for array, choices in (("SUPPORTED_KERNELS", KERNELS), ("SUPPORTED_ENCRYPTIONS", ENCRYPTIONS)):
+        for array, names in (
+            ("SUPPORTED_KERNELS", [kernel.name for kernel in KERNELS]),
+            ("SUPPORTED_ENCRYPTIONS", [encryption.name for encryption in ENCRYPTIONS]),
+            ("SUPPORTED_APPLICATIONS", list(APPLICATIONS)),
+            ("SUPPORTED_FONTS", list(FONTS)),
+        ):
             with self.subTest(array=array):
                 script = f'source "$1"; printf "%s\\n" "${{{array}[@]}}"'
                 result = subprocess.run(
@@ -178,7 +191,7 @@ class AnswersTest(unittest.TestCase):
                     text=True,
                     check=True,
                 )
-                self.assertEqual(result.stdout.splitlines(), [choice.name for choice in choices])
+                self.assertEqual(result.stdout.splitlines(), names)
 
 
 if __name__ == "__main__":

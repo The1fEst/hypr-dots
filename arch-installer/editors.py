@@ -172,19 +172,26 @@ class ChoiceEditor(Editor):
 
     def show_entries(self, highlighted_entry: Entry | None = None) -> None:
         entries = self.entries
-        selected_entry = next((entry for entry in entries if entry.has_value(self.read_value())), None)
+        selected_entry = self.find_selected_entry(entries)
         options = self.query_one(OptionList)
         options.set_options(
-            EntryOption(
-                create_text(format_option(self.describe_entry(entry), entry is selected_entry, self.menu.glyphs)), entry
-            )
-            for entry in entries
+            EntryOption(create_text(self.format_entry(entry, entry is selected_entry)), entry) for entry in entries
         )
         highlighted_entry = highlighted_entry or selected_entry
         options.highlighted = entries.index(highlighted_entry) if highlighted_entry else 0
 
+    def find_selected_entry(self, entries: Sequence[Entry]) -> Entry | None:
+        return next((entry for entry in entries if entry.has_value(self.read_value())), None)
+
     def describe_entry(self, entry: Entry) -> str:
         return f"{entry.label} {self.menu.glyphs.pointer}" if entry.entries else entry.label
+
+    def format_entry(self, entry: Entry, is_selected: bool) -> str:
+        return format_option(self.describe_entry(entry), is_selected, self.menu.glyphs)
+
+    def select_entry(self, entry: Entry) -> None:
+        self.replace_value(entry.value)
+        self.close()
 
     def action_leave_list(self) -> None:
         if self.parents:
@@ -207,8 +214,29 @@ class ChoiceEditor(Editor):
             self.parents.append(entry)
             self.show_entries()
             return
-        self.replace_value(entry.value)
-        self.close()
+        self.select_entry(entry)
+
+
+class MultipleChoiceEditor(ChoiceEditor):
+    HINTS = "Enter add or remove   Esc back"
+
+    def is_checked(self, entry: Entry) -> bool:
+        raise NotImplementedError
+
+    def toggle_value(self, value: object) -> None:
+        raise NotImplementedError
+
+    def find_selected_entry(self, entries: Sequence[Entry]) -> Entry | None:
+        return None
+
+    def format_entry(self, entry: Entry, is_selected: bool) -> str:
+        if entry.entries:
+            return f"    {self.describe_entry(entry)}"
+        return f"{'[x]' if self.is_checked(entry) else '[ ]'} {entry.label}"
+
+    def select_entry(self, entry: Entry) -> None:
+        self.toggle_value(entry.value)
+        self.show_entries(entry)
 
 
 class KeyboardEditor(Editor):
@@ -363,6 +391,46 @@ class VideoDriverEditor(Editor):
         if drivers:
             self.answers.video_drivers = [driver for driver in rules.VIDEO_DRIVERS if driver in drivers]
         self.query_one(SearchList).update_options(self.query_one(OptionList).highlighted or 0)
+
+
+class ApplicationEditor(MultipleChoiceEditor):
+    def list_entries(self) -> list[Entry]:
+        return [
+            Entry(
+                "Bluetooth",
+                "Connects Bluetooth headphones, keyboards and other devices. Off, its service does not start.",
+                "bluetooth",
+            ),
+            Entry(
+                "Print service",
+                "CUPS, and a program to add printers, which also finds the ones in the network. Without it nothing "
+                "prints.",
+                "print",
+            ),
+            Entry(
+                "Firewall",
+                "ufw stops incoming connections that nothing asked for. Off, it stays installed and inactive. The "
+                "settings of the desktop turn it on later.",
+                "firewall",
+            ),
+            Entry(
+                "Additional fonts",
+                "Fonts for more text than the desktop brings with it. Enter opens the list.",
+                entries=(
+                    Entry("ttf-liberation", "In place of Arial, Times New Roman and Courier New.", "ttf-liberation"),
+                    Entry("ttf-dejavu", "Many symbols. Other fonts fall back on it for what they lack.", "ttf-dejavu"),
+                ),
+            ),
+        ]
+
+    def is_checked(self, entry: Entry) -> bool:
+        return entry.value in self.answers.applications or entry.value in self.answers.fonts
+
+    def toggle_value(self, value: str) -> None:
+        if value in rules.APPLICATIONS:
+            self.answers.applications = rules.toggle_name(rules.APPLICATIONS, self.answers.applications, value)
+        else:
+            self.answers.fonts = rules.toggle_name(rules.FONTS, self.answers.fonts, value)
 
 
 class EncryptionEditor(ChoiceEditor):

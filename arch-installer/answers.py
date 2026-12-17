@@ -23,6 +23,8 @@ VIDEO_DRIVERS = {
     "nouveau": "NVIDIA, older cards",
     "virtual": "a virtual machine",
 }
+APPLICATIONS = ("bluetooth", "print", "firewall")
+FONTS = ("ttf-liberation", "ttf-dejavu")
 
 
 @dataclass(frozen=True)
@@ -236,6 +238,8 @@ class Answers:
     swap_gib: int = 0
     kernel: Kernel = KERNELS[0]
     video_drivers: list[str] = field(default_factory=list)
+    applications: list[str] = field(default_factory=lambda: list(APPLICATIONS))
+    fonts: list[str] = field(default_factory=list)
     wants_secure_boot: bool = False
     recovery_key: str = ""
 
@@ -271,6 +275,11 @@ class Answers:
             self.recovery_key = create_recovery_key()
         if choice.is_installed or was_installed:
             self.user_password = ""
+
+
+def toggle_name(names: tuple[str, ...], selected_names: list[str], name: str) -> list[str]:
+    toggled_names = set(selected_names) ^ {name}
+    return [candidate for candidate in names if candidate in toggled_names]
 
 
 def describe_partition(partition: dict) -> str:
@@ -447,6 +456,8 @@ def format_answers(answers: Answers) -> str:
         "SWAP_GIB": answers.swap_gib,
         "KERNEL": answers.kernel.name,
         "VIDEO_DRIVERS": " ".join(answers.video_drivers),
+        "APPLICATIONS": " ".join(answers.applications),
+        "FONTS": " ".join(answers.fonts),
         "SECURE_BOOT": "yes" if answers.has_secure_boot else "no",
         "RECOVERY_KEY": answers.recovery_key,
     }
