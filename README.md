@@ -86,6 +86,7 @@ fails, it removes the partitions it added.
 | Kernel | `linux`, or one of the [others](#kernels) |
 | System partition | btrfs on LUKS2: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
 | Home partition | btrfs on LUKS2, the home of the user on the rest of the disk |
+| Firmware | `linux-firmware`, and its Marvell, Mellanox, Netronome, LiquidIO or QLogic package when a kernel module of the ISO asks for it |
 | Login | the proscenio login screen on greetd |
 | Hibernation | works, except with `linux-hardened` and `linux-cachyos-eac`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |

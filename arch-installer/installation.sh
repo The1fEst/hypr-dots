@@ -512,6 +512,7 @@ list_packages() {
     GenuineIntel) packages+=(intel-ucode) ;;
     AuthenticAMD) packages+=(amd-ucode) ;;
   esac
+  packages+=($(list_wanted_firmware | find_firmware_packages))
   for driver in $VIDEO_DRIVERS; do
     case $driver in
       amd) packages+=(mesa vulkan-radeon) ;;

@@ -177,6 +177,20 @@ detect_video_drivers() {
   fi
 }
 
+list_wanted_firmware() {
+  lsmod | awk 'NR > 1 { print $1 }' | xargs modinfo -F firmware || true
+}
+
+find_firmware_packages() {
+  sed -nE '
+    s,^(mrvl|mwl8k|libertas|mwlwifi)/.*,linux-firmware-marvell,p
+    s,^mellanox/.*,linux-firmware-mellanox,p
+    s,^netronome/.*,linux-firmware-nfp,p
+    s,^liquidio/.*,linux-firmware-liquidio,p
+    s,^(qed/|qlogic/|ql2|cbfw-|ctfw-|ct2fw-).*,linux-firmware-qlogic,p
+  ' | sort -u
+}
+
 is_in_setup_mode() {
   local variable=$EFI_VARIABLES/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c
   [[ -r $variable && $(od -An -j4 -N1 -tu1 "$variable") -eq 1 ]]

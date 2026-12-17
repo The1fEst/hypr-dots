@@ -220,6 +220,11 @@ sfdisk --dump "$DISK"
 
 class KernelTest(unittest.TestCase):
     def test_nvidia_driver_fits_the_kernel(self) -> None:
+        script = """
+KERNEL=$1 VIDEO_DRIVERS=nvidia
+list_wanted_firmware() { :; }
+list_packages
+"""
         for kernel, driver_packages in (
             ("linux", {"nvidia-open"}),
             ("linux-lts", {"nvidia-open-lts"}),
@@ -230,7 +235,7 @@ class KernelTest(unittest.TestCase):
             ("linux-cachyos-eac", {"linux-cachyos-eac-nvidia-open"}),
         ):
             with self.subTest(kernel=kernel):
-                packages = run_bash("KERNEL=$1 VIDEO_DRIVERS=nvidia; list_packages", kernel).stdout.split()
+                packages = run_bash(script, kernel).stdout.split()
                 kernel_packages = {name for name in packages if name.startswith(("linux", "nvidia"))}
                 self.assertEqual(
                     kernel_packages, {kernel, "linux-firmware", "nvidia-utils"} | driver_packages
@@ -255,6 +260,42 @@ configure_boot_image
                     'default_uki="/efi/EFI/Linux/arch-linux-zen.efi"',
                 ],
             )
+
+
+class FirmwareTest(unittest.TestCase):
+    MODINFO = """#!/usr/bin/env bash
+[[ $1 == -F && $2 == firmware ]] || exit 1
+for module in "${@:3}"; do
+  case $module in
+    liquidio) echo liquidio/lio_210sv_nic.bin ;;
+    mlxsw_spectrum) echo mellanox/mlxsw_spectrum-13.2010.1006.mfa2 ;;
+    mwifiex_pcie) echo mrvl/pcie8897_uapsta.bin ;;
+    nfp) echo netronome/nic_AMDA0081-0001_1x40.nffw ;;
+    qed) echo qed/qed_init_values_zipped-8.59.1.0.bin ;;
+    qla2xxx) echo ql2300_fw.bin ;;
+    r8169) echo rtl_nic/rtl8168d-1.fw ;;
+  esac
+done
+"""
+
+    def test_packages_come_from_the_loaded_modules(self) -> None:
+        script = """
+KERNEL=linux VIDEO_DRIVERS=virtual PATH=$1:$PATH
+lsmod() { echo Module Size Used by; printf '%s 1 0\\n' $MODULES; }
+list_packages
+"""
+        for modules, names in (
+            ("r8169", []),
+            ("qed qla2xxx r8169", ["qlogic"]),
+            ("mwifiex_pcie mlxsw_spectrum nfp liquidio", ["liquidio", "marvell", "mellanox", "nfp"]),
+        ):
+            with self.subTest(modules=modules), tempfile.TemporaryDirectory() as directory:
+                modinfo = Path(directory) / "modinfo"
+                modinfo.write_text(self.MODINFO)
+                modinfo.chmod(0o755)
+                result = run_bash(script, directory, MODULES=modules)
+                packages = [name for name in result.stdout.split() if name.startswith("linux-firmware-")]
+                self.assertEqual(packages, [f"linux-firmware-{name}" for name in names], result.stderr)
 
 
 class CachyosTest(unittest.TestCase):
