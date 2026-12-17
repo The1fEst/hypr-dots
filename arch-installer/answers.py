@@ -1,11 +1,11 @@
 import json
-MIB = 1024**2
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from catalog import Layout
 
+MIB = 1024**2
 GIB = 1024**3
 ESP_GIB = 1
 MIN_SYSTEM_GIB = 30
@@ -15,6 +15,7 @@ MIN_SHRINK_RESERVE_GIB = 5
 DEFAULT_SYSTEM_GIB = 100
 RECOVERY_LETTERS = "cbdefghijklnrtuv"
 MAX_LAYOUT_COUNT = 4
+CONVERSION_ANSWERS = ("DISK", "DISK_SPACE", "SYSTEM_GIB", "SWAP_GIB", "USER_PASSWORD", "SECURE_BOOT", "RECOVERY_KEY")
 VIDEO_DRIVERS = {
     "amd": "AMD",
     "intel": "Intel",
@@ -69,6 +70,7 @@ class Disk:
     size_bytes: int
     free_bytes: int
     partitions: tuple[Partition, ...]
+    system: InstalledSystem | None = None
 
 
 @dataclass(frozen=True)
@@ -85,13 +87,20 @@ class Computer:
 class DiskChoice:
     disk: Disk
     is_whole: bool
+    is_installed: bool = False
+
+    @property
+    def is_started(self) -> bool:
+        return self.is_installed and self.disk.system.is_started
 
     @property
     def size_bytes(self) -> int:
-        return self.disk.size_bytes if self.is_whole else self.disk.free_bytes
+        return self.disk.free_bytes if not (self.is_whole or self.is_installed) else self.disk.size_bytes
 
     @property
     def volume_gib(self) -> int:
+        if self.is_installed:
+            return self.disk.system.space_bytes // GIB
         return self.size_bytes // GIB - ESP_GIB
 
 
@@ -109,8 +118,29 @@ class Answers:
     system_gib: int = DEFAULT_SYSTEM_GIB
     swap_gib: int = 0
     video_drivers: list[str] = field(default_factory=list)
-    has_secure_boot: bool = False
+    wants_secure_boot: bool = False
     recovery_key: str = ""
+
+    @property
+    def has_secure_boot(self) -> bool:
+        if self.disk_choice is None or not self.disk_choice.is_installed:
+            return self.wants_secure_boot
+        system = self.disk_choice.disk.system
+        return system.has_enrolled_keys or (self.wants_secure_boot and system.has_sbctl)
+
+    def choose_disk(self, choice: DiskChoice, sizes: tuple[int, int]) -> None:
+        if choice == self.disk_choice:
+            return
+        was_started = self.disk_choice is not None and self.disk_choice.is_started
+        was_installed = self.disk_choice is not None and self.disk_choice.is_installed
+        self.disk_choice = choice
+        self.system_gib, self.swap_gib = sizes
+        if choice.is_started:
+            self.recovery_key = ""
+        elif was_started:
+            self.recovery_key = create_recovery_key()
+        if choice.is_installed or was_installed:
+            self.user_password = ""
 
 
 def describe_partition(partition: dict) -> str:
@@ -123,8 +153,12 @@ def parse_computer(description: str, lsblk_text: str, memory_text: str) -> Compu
     devices = {device["name"]: device for device in json.loads(lsblk_text)["blockdevices"]}
     values = {}
     disks = []
+    systems = {}
     for line in description.splitlines():
         name, *fields = line.split("\t")
+        if name == "system":
+            systems[fields[0]] = InstalledSystem(**json.loads(fields[1]))
+            continue
         if name != "disk":
             values[name] = fields[0]
             continue
@@ -136,6 +170,11 @@ def parse_computer(description: str, lsblk_text: str, memory_text: str) -> Compu
         disks.append(
             Disk(fields[0], (device["model"] or "").strip(), device["size"], int(fields[1]), partitions)
         )
+    if values["tpm"] != "yes":
+        systems = {
+            name: system if system.is_started else InstalledSystem(reason="The encryption in place needs a TPM 2.")
+            for name, system in systems.items()
+        }
     memory_kib = int(re.search(r"^MemTotal:\s+(\d+)", memory_text, re.MULTILINE)[1])
     return Computer(
         has_tpm=values["tpm"] == "yes",
@@ -143,7 +182,7 @@ def parse_computer(description: str, lsblk_text: str, memory_text: str) -> Compu
         account_names=tuple(values["account_names"].split()),
         memory_gib=memory_kib // 1024**2 + 1,
         video_drivers=tuple(values["video_drivers"].split()),
-        disks=tuple(disks),
+        disks=tuple(replace(disk, system=systems.get(disk.name)) for disk in disks),
     )
 
 
@@ -153,8 +192,13 @@ def find_minimum_volume_gib(has_tpm: bool) -> int:
 
 def list_disk_choices(computer: Computer) -> list[DiskChoice]:
     minimum_gib = find_minimum_volume_gib(computer.has_tpm)
-    choices = [DiskChoice(disk, is_whole) for disk in computer.disks for is_whole in (True, False)]
-    return [choice for choice in choices if choice.volume_gib >= minimum_gib]
+    choices = []
+    for disk in computer.disks:
+        if disk.system:
+            choices.append(DiskChoice(disk, is_whole=False, is_installed=True))
+        new_choices = [DiskChoice(disk, is_whole) for is_whole in (True, False)]
+        choices += [choice for choice in new_choices if choice.volume_gib >= minimum_gib]
+    return choices
 
 
 def find_system_range(volume_gib: int, swap_gib: int, has_tpm: bool) -> range:
@@ -169,6 +213,25 @@ def choose_default_sizes(volume_gib: int, memory_gib: int, has_tpm: bool) -> tup
         system_gib = min(DEFAULT_SYSTEM_GIB, max(volume_gib // 2, MIN_SYSTEM_GIB))
     swap_gib = min(memory_gib, system_gib // 4, system_gib - MIN_SYSTEM_GIB)
     return system_gib, swap_gib
+
+
+def find_system_size_range(choice: DiskChoice, swap_gib: int, has_tpm: bool) -> range:
+    if choice.is_installed:
+        return choice.disk.system.find_system_range(swap_gib)
+    return find_system_range(choice.volume_gib, swap_gib, has_tpm)
+
+
+def find_swap_size_range(choice: DiskChoice, system_gib: int) -> range:
+    minimum_gib = choice.disk.system.find_system_minimum(0) if choice.is_installed else MIN_SYSTEM_GIB
+    return range(system_gib - minimum_gib + 1)
+
+
+def choose_sizes(choice: DiskChoice, memory_gib: int, has_tpm: bool) -> tuple[int, int]:
+    if choice.is_started or (choice.is_installed and choice.disk.system.reason):
+        return 0, 0
+    if choice.is_installed:
+        return choice.disk.system.choose_default_sizes()
+    return choose_default_sizes(choice.volume_gib, memory_gib, has_tpm)
 
 
 def create_recovery_key() -> str:
@@ -200,6 +263,12 @@ def check_password(password: str, repeated_password: str) -> str:
     return ""
 
 
+def check_recovery_key(key: str) -> str:
+    if not re.fullmatch(rf"([{RECOVERY_LETTERS}]{{8}}-){{7}}[{RECOVERY_LETTERS}]{{8}}", key):
+        return "Type all eight groups of eight letters, joined by hyphens."
+    return ""
+
+
 def arrange_layouts(layouts: list[Layout]) -> list[Layout]:
     if layouts and layouts[0].has_latin_letters:
         return layouts
@@ -211,6 +280,12 @@ def arrange_layouts(layouts: list[Layout]) -> list[Layout]:
 
 def find_missing_items(answers: Answers) -> list[str]:
     missing_items = []
+    if answers.disk_choice and answers.disk_choice.is_installed:
+        if not answers.recovery_key:
+            missing_items.append("Recovery key")
+        if not answers.user_password:
+            missing_items.append("User")
+        return missing_items
     if answers.disk_choice is None:
         missing_items.append("Disk")
     if not answers.user_name or not answers.user_password:
@@ -232,14 +307,15 @@ def format_answers(answers: Answers, computer: Computer) -> str:
         "USE_TPM": "yes" if computer.has_tpm else "no",
         "DISK_PASSWORD": answers.disk_password,
         "DISK": choice.disk.name,
-        "DISK_SPACE": "whole" if choice.is_whole else "free",
+        "DISK_SPACE": "installed" if choice.is_installed else "whole" if choice.is_whole else "free",
         "SYSTEM_GIB": answers.system_gib,
         "SWAP_GIB": answers.swap_gib,
         "VIDEO_DRIVERS": " ".join(answers.video_drivers),
         "SECURE_BOOT": "yes" if answers.has_secure_boot else "no",
         "RECOVERY_KEY": answers.recovery_key,
     }
-    return "".join(f"{name}={value}\n" for name, value in values.items())
+    names = CONVERSION_ANSWERS if choice.is_installed else values
+    return "".join(f"{name}={values[name]}\n" for name in names)
 
 
 def draw_bar(parts: list[tuple[str, int]], width: int, glyphs: str) -> str:

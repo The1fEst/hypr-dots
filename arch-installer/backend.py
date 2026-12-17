@@ -4,6 +4,7 @@ import re
 import signal
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
@@ -12,6 +13,20 @@ from answers import Computer, parse_computer
 ESCAPE_SEQUENCE = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
 KEYMAPS = Path("/usr/share/kbd/keymaps")
 CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+@dataclass(frozen=True)
+class Step:
+    title: str
+    interruption: str = ""
+
+
+@dataclass(frozen=True)
+class StepCatalog:
+    installation: list[Step]
+    conversion: list[Step]
+    stranded_conversion: list[Step]
+    resumption: list[Step]
 
 
 class BackendError(Exception):
@@ -106,8 +121,16 @@ class Backend:
         if process.returncode:
             raise BackendError(errors.decode(errors="replace").strip() or "The network check failed.")
 
-    def list_steps(self) -> list[str]:
-        return self._read_output([*self.command, "--list-steps"]).splitlines()
+    def _list_steps(self, option: str) -> list[Step]:
+        return [Step(*line.split("\t")) for line in self._read_output([*self.command, option]).splitlines()]
+
+    def list_steps(self) -> StepCatalog:
+        return StepCatalog(
+            self._list_steps("--list-steps"),
+            self._list_steps("--list-conversion-steps"),
+            self._list_steps("--list-stranded-steps"),
+            self._list_steps("--list-resumption-steps"),
+        )
 
     def list_keymaps(self) -> list[str]:
         # localectl also lists the files in include folders, which hold a few keys only.

@@ -1,5 +1,6 @@
 import json
 import unittest
+from dataclasses import asdict
 
 from answers import (
     GIB,
@@ -7,6 +8,7 @@ from answers import (
     Computer,
     Disk,
     DiskChoice,
+    InstalledSystem,
     Partition,
     arrange_layouts,
     check_host_name,
@@ -91,6 +93,19 @@ class ComputerTest(unittest.TestCase):
                 ),
             ),
         )
+
+    def test_installed_systems(self) -> None:
+        interrupted_system = InstalledSystem(is_started=True)
+        installed_system = InstalledSystem(user_name="bea", space_bytes=500 * GIB)
+        for system, tpm, expected_system in (
+            (installed_system, "yes", installed_system),
+            (installed_system, "no", InstalledSystem(reason="The encryption in place needs a TPM 2.")),
+            (interrupted_system, "no", interrupted_system),
+        ):
+            with self.subTest(tpm=tpm, is_started=system.is_started):
+                description = self.DESCRIPTION.format(tpm, 0) + f"system\tsda\t{json.dumps(asdict(system))}\n"
+                computer = parse_computer(description, self.LSBLK, "MemTotal: 16000000 kB\n")
+                self.assertEqual([disk.system for disk in computer.disks], [expected_system, None])
 
     def test_only_spaces_that_are_large_enough_are_offered(self) -> None:
         cases = [

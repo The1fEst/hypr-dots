@@ -15,7 +15,7 @@ from textual.widgets import Static
 
 import answers as rules
 from answers import Answers, Computer, DiskChoice
-from backend import Backend, BackendError, Installation
+from backend import Backend, BackendError, Installation, Step, StepCatalog
 from catalog import (
     KeymapRow,
     Layout,
@@ -85,7 +85,7 @@ class InstallerApp(App[ExitAction]):
     """
 
     def __init__(
-        self, backend: Backend, computer: Computer, catalog: Catalog, steps: list[str], glyphs: Glyphs
+        self, backend: Backend, computer: Computer, catalog: Catalog, steps: StepCatalog, glyphs: Glyphs
     ) -> None:
         super().__init__(ansi_color=True)
         self.backend = backend
@@ -95,7 +95,7 @@ class InstallerApp(App[ExitAction]):
         self.glyphs = glyphs
         self.answers = Answers(
             video_drivers=list(computer.video_drivers),
-            has_secure_boot=computer.is_in_setup_mode,
+            wants_secure_boot=computer.is_in_setup_mode,
             recovery_key=rules.create_recovery_key(),
         )
         self.has_exact_keymap = True
@@ -138,6 +138,32 @@ class InstallerApp(App[ExitAction]):
         tpm_status = self.glyphs.check if self.computer.has_tpm else "no"
         return f"TPM 2 {tpm_status}   UEFI {self.glyphs.check}   net {self.network_status}"
 
+    @property
+    def is_conversion(self) -> bool:
+        choice = self.answers.disk_choice
+        return choice is not None and choice.is_installed
+
+    @property
+    def has_enrolled_keys(self) -> bool:
+        return self.is_conversion and self.answers.disk_choice.disk.system.has_enrolled_keys
+
+    @property
+    def has_secure_boot_tools(self) -> bool:
+        choice = self.answers.disk_choice
+        return not self.is_conversion or choice.disk.system.has_sbctl
+
+    @property
+    def blocking_network_error(self) -> str:
+        return "" if self.is_conversion else self.network_error
+
+    def list_steps(self) -> list[Step]:
+        if not self.is_conversion:
+            return self.steps.installation
+        system = self.answers.disk_choice.disk.system
+        if system.is_started:
+            return self.steps.resumption
+        return self.steps.conversion if system.can_start else self.steps.stranded_conversion
+
     def explain_secure_boot(self) -> str:
         reason = (
             "Without Secure Boot a thief who has the whole computer can read the system partition and try out "
@@ -145,6 +171,10 @@ class InstallerApp(App[ExitAction]):
         )
         if not self.computer.has_tpm:
             reason = "Secure Boot keeps others from replacing the boot files that ask for the disk password."
+        if self.has_enrolled_keys:
+            return f"{reason}\n\nThe firmware has the keys of this system, so its boot files stay signed."
+        if not self.has_secure_boot_tools:
+            return f"{reason}\n\nIt needs a package: run sudo pacman -S sbctl in the installed system first."
         if self.computer.is_in_setup_mode:
             return f"{reason}\n\nThe firmware is in setup mode, so the installer can enroll the keys."
         return (
@@ -166,10 +196,12 @@ class InstallerApp(App[ExitAction]):
     def choose_sizes(self, choice: DiskChoice) -> tuple[int, int]:
         if choice == self.answers.disk_choice:
             return self.answers.system_gib, self.answers.swap_gib
-        return rules.choose_default_sizes(choice.volume_gib, self.computer.memory_gib, self.computer.has_tpm)
+        return rules.choose_sizes(choice, self.computer.memory_gib, self.computer.has_tpm)
 
     def describe_erasure(self, choice: DiskChoice) -> Text:
         disk = choice.disk
+        if choice.is_installed:
+            return self.describe_conversion(choice)
         if not choice.is_whole:
             return create_text(f"The partitions on {disk.name} stay as they are. Only its largest free space is used.")
         if not disk.partitions:
@@ -183,9 +215,54 @@ class InstallerApp(App[ExitAction]):
         ]
         return create_text("\n".join([f"Everything on {disk.name} is erased:", *rows]), "bold red")
 
+    def describe_conversion(self, choice: DiskChoice) -> Text:
+        system = choice.disk.system
+        if system.reason:
+            return create_text(
+                f"The system on {choice.disk.name} cannot be encrypted in place. {system.reason}", "bold red"
+            )
+        if system.is_started:
+            return create_text(
+                f"The encryption of {choice.disk.name} was interrupted. It goes on where it stopped, with the recovery "
+                "key and the password of the user."
+            )
+        return create_text(
+            f"The Arch Linux on {choice.disk.name} is encrypted with everything it has: the system is copied to a new "
+            f"encrypted partition, and the home of {system.user_name} is encrypted where it is. Nothing is installed "
+            "anew."
+        )
+
+    def describe_plan(self, choice: DiskChoice) -> Text:
+        if choice.is_started:
+            return self.describe_conversion(choice)
+        text = create_text(
+            "Copy the files you cannot lose to another disk first. The installer is careful, but a failing disk is "
+            "enough to lose them.\n\n",
+            "bold red",
+        )
+        old_system_state = "Until then the old system still starts, without its swap."
+        if not choice.disk.system.can_start:
+            old_system_state = "The old system does not start any more since the last run, its files are all there."
+        text.append(
+            f"1. The old swap file is deleted, the partition of {choice.disk.name} is shrunk, and the system is copied "
+            f"to a new encrypted partition and compared. {old_system_state}\n"
+            "2. The home is encrypted where it is. From its first moment there is no way back: the old system does not "
+            "start any more, and the new one only once everything is done. After a power cut run the installer "
+            "from the ISO again, it goes on with the recovery key.\n"
+            "3. The old system is deleted once the new one is complete and both partitions open with each of their "
+            "keys.\n\n"
+            "Disks mounted inside the home move to /mnt and get a link at their old place.",
+            "not bold default",
+        )
+        return text
+
     def draw_disk(self, choice: DiskChoice, system_gib: int, swap_gib: int) -> Text:
+        if choice.is_installed and system_gib == 0:
+            return create_text("")
         parts = [("ESP", rules.ESP_GIB), ("system", system_gib)]
-        if self.computer.has_tpm:
+        if choice.is_installed:
+            parts = [("home", choice.volume_gib - system_gib), ("system", system_gib)]
+        elif self.computer.has_tpm:
             parts.append(("home", choice.volume_gib - system_gib))
         bar = rules.draw_bar(parts, BAR_WIDTH, self.glyphs.bar)
         rows = [
@@ -200,7 +277,7 @@ class InstallerApp(App[ExitAction]):
             return
         if self.installation is None:
             self.installation = self.backend.install(rules.format_answers(self.answers, self.computer))
-            self.switch_screen(ProgressScreen(self.installation, self.steps))
+            self.switch_screen(ProgressScreen(self.installation, self.list_steps()))
 
     def finish_installation(self, installation: Installation, return_code: int) -> None:
         self.installation_code = return_code
@@ -227,15 +304,17 @@ class InstallerApp(App[ExitAction]):
             (
                 offered_choice
                 for offered_choice in rules.list_disk_choices(computer)
-                if (offered_choice.disk.name, offered_choice.is_whole) == (choice.disk.name, choice.is_whole)
+                if (offered_choice.disk.name, offered_choice.is_whole, offered_choice.is_installed)
+                == (choice.disk.name, choice.is_whole, choice.is_installed)
+                and not (offered_choice.is_installed and offered_choice.disk.system.reason)
             ),
             None,
         )
-        if answers.disk_choice and answers.system_gib not in rules.find_system_range(
-            answers.disk_choice.volume_gib, answers.swap_gib, computer.has_tpm
+        if answers.disk_choice and answers.system_gib not in rules.find_system_size_range(
+            answers.disk_choice, answers.swap_gib, computer.has_tpm
         ):
-            answers.system_gib, answers.swap_gib = rules.choose_default_sizes(
-                answers.disk_choice.volume_gib, computer.memory_gib, computer.has_tpm
+            answers.system_gib, answers.swap_gib = rules.choose_sizes(
+                answers.disk_choice, computer.memory_gib, computer.has_tpm
             )
         self.pop_screen()
 
@@ -276,7 +355,7 @@ def main() -> int:
     directory = Path(__file__).resolve().parent
     backend = Backend(directory, LOG_PATH, options.dry_run)
     ScrollBar.renderer = PlainScrollBarRender
-    print("Looking at the computer, this takes a few seconds.", flush=True)
+    print("Looking at the computer, this takes up to a minute.", flush=True)
     try:
         app = InstallerApp(
             backend,

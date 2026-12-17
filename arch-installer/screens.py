@@ -10,9 +10,9 @@ from textual.screen import Screen
 from textual.widgets import Input, Log, OptionList, Static
 
 import answers as rules
-from backend import Installation
+from backend import Installation, Step
 from editors import Editor, SystemSizeEditor, SwapEditor
-from items import ITEMS, LABEL_WIDTH, Item
+from items import LABEL_WIDTH, Item, list_items
 from terminal import Field, Glyphs, PlainInput, PlainOptionList, create_text
 
 OUTPUT_LINE_COUNT = 7
@@ -49,46 +49,52 @@ class MenuScreen(Screen):
         yield Hints()
 
     def on_mount(self) -> None:
-        self.show_items(0)
+        self.items: list[Item] = []
+        self.show_items()
         self.query_one("#items").focus()
 
     def on_screen_resume(self) -> None:
         self.show_status()
-        self.show_items(self.query_one("#items", OptionList).highlighted or 0)
+        self.show_items()
         self.show_explanation()
 
     def show_status(self) -> None:
         self.query_one("#status", Static).update(create_text(self.app.describe_status()))
 
-    def show_items(self, highlighted_index: int) -> None:
+    def show_items(self) -> None:
+        highlighted_name = self.highlighted_item.name if self.items else ""
+        self.items = list_items(self.app.answers.disk_choice)
         missing_items = rules.find_missing_items(self.app.answers)
         options = self.query_one("#items", OptionList)
         rows = []
-        for item in ITEMS:
+        for item in self.items:
             value = item.read_value(self.app)
-            is_missing = item.name in missing_items or (item.name == "Install" and missing_items)
+            is_missing = item.name in missing_items or (item.editor is None and missing_items)
             row = create_text(f"{item.name:<{LABEL_WIDTH}}", "bold")
             row.append(value, "bold red" if is_missing else "not bold")
             rows.append(row)
         options.set_options(rows)
-        options.highlighted = highlighted_index
+        names = [item.name for item in self.items]
+        options.highlighted = names.index(highlighted_name) if highlighted_name in names else 0
 
     @property
     def highlighted_item(self) -> Item:
-        return ITEMS[self.query_one("#items", OptionList).highlighted or 0]
+        return self.items[self.query_one("#items", OptionList).highlighted or 0]
 
     def is_editing(self) -> bool:
         return bool(self.query(Editor))
 
     def explain(self, item: Item) -> Text:
         app = self.app
-        if item.name == "Install":
+        if item.editor is None:
             missing_items = rules.find_missing_items(app.answers)
             if missing_items:
                 return create_text(f"Still missing: {', '.join(missing_items)}.")
             text = "Shows the recovery key and a summary before anything is changed."
-            if app.network_error:
-                text = f"{app.network_error}\n\nEnter checks the network again."
+            if app.answers.disk_choice.is_started:
+                text = "Shows a summary before anything is changed."
+            if app.blocking_network_error:
+                text = f"{app.blocking_network_error}\n\nEnter checks the network again."
             return create_text(text)
         if item.name == "Secure Boot":
             return create_text(app.explain_secure_boot())
@@ -118,7 +124,7 @@ class MenuScreen(Screen):
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "items":
-            await self.open_item(ITEMS[event.option_index])
+            await self.open_item(self.items[event.option_index])
 
     async def action_search(self) -> None:
         if self.highlighted_item.has_search and not self.is_editing():
@@ -127,11 +133,12 @@ class MenuScreen(Screen):
     async def open_item(self, item: Item) -> None:
         app = self.app
         await self.action_leave_editor()
-        if item.name == "Install":
-            if app.network_error:
+        if item.editor is None:
+            if app.blocking_network_error:
                 app.repeat_network_check()
             elif not rules.find_missing_items(app.answers):
-                app.push_screen(RecoveryKeyScreen())
+                is_started = app.answers.disk_choice.is_started
+                app.push_screen(SummaryScreen() if is_started else RecoveryKeyScreen())
             return
         needs_disk = item.editor in (SystemSizeEditor, SwapEditor)
         if needs_disk and app.answers.disk_choice is None:
@@ -152,7 +159,7 @@ class MenuScreen(Screen):
         items = self.query_one("#items", OptionList)
         items.can_focus = True
         items.focus()
-        self.show_items(items.highlighted or 0)
+        self.show_items()
         self.show_explanation()
 
     async def on_editor_closed(self) -> None:
@@ -182,6 +189,7 @@ class RecoveryKeyScreen(PageScreen):
                     "Write this down and keep it away from this computer. It opens the encrypted disk when the "
                     "password or the TPM cannot, for example after a firmware update. "
                     "It cannot be shown after the installation."
+                    + (" After a power cut the encryption goes on only with it." if self.app.is_conversion else "")
                 )
             )
             yield Static(create_text(f"{'-'.join(groups[:4])}-\n{'-'.join(groups[4:])}", "bold"), id="recovery-key")
@@ -208,27 +216,34 @@ class SummaryScreen(PageScreen):
     @property
     def expected_word(self) -> str:
         choice = self.app.answers.disk_choice
-        return choice.disk.name if choice.is_whole else "yes"
+        return choice.disk.name if choice.is_whole or choice.is_installed else "yes"
 
     def compose(self) -> ComposeResult:
         app = self.app
         choice = app.answers.disk_choice
-        rows = [f"{item.name:<{LABEL_WIDTH}}{item.read_value(app)}" for item in ITEMS[:-1]]
+        rows = [f"{item.name:<{LABEL_WIDTH}}{item.read_value(app)}" for item in list_items(choice)[:-1]]
         yield Header()
         with VerticalScroll(classes="page"):
-            yield Static(app.describe_erasure(choice), classes="gap")
+            description = app.describe_plan(choice) if choice.is_installed else app.describe_erasure(choice)
+            yield Static(description, classes="gap")
             yield Static(app.draw_disk(choice, app.answers.system_gib, app.answers.swap_gib), classes="gap")
             yield Static(create_text("\n".join(rows)))
         with Vertical(classes="question"):
             question = f"Type {self.expected_word} to "
-            question += f"erase {choice.disk.name} and install:" if choice.is_whole else "install:"
+            if choice.is_installed:
+                question += "go on:" if choice.is_started else "encrypt the system on it:"
+            else:
+                question += f"erase {choice.disk.name} and install:" if choice.is_whole else "install:"
             yield Static(create_text(question))
             yield Field(PlainInput())
             yield Static(classes="error")
         yield Hints()
 
     def on_mount(self) -> None:
-        self.query_one(Hints).show("Enter install   PgUp PgDn scroll   Esc back to the menu", self.app.glyphs)
+        action = "start" if self.app.is_conversion else "install"
+        self.query_one(Hints).show(
+            f"Enter {action}   PgUp PgDn scroll   Esc back to the menu", self.app.glyphs
+        )
         self.query_one(Input).focus()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -241,7 +256,7 @@ class SummaryScreen(PageScreen):
 class ProgressScreen(Screen):
     BINDINGS = [Binding("l", "open_log", show=False)]
 
-    def __init__(self, installation: Installation, steps: list[str]) -> None:
+    def __init__(self, installation: Installation, steps: list[Step]) -> None:
         super().__init__()
         self.installation = installation
         self.steps = steps
@@ -264,20 +279,26 @@ class ProgressScreen(Screen):
 
     def describe_steps(self) -> Text:
         glyphs = self.app.glyphs
-        done_titles = [title for title in self.installation.log.titles if title in self.steps]
+        step_titles = [step.title for step in self.steps]
+        done_titles = [title for title in self.installation.log.titles if title in step_titles]
         seconds = int(time.monotonic() - self.start_time)
-        text = create_text(f"Installing, {seconds // 60}:{seconds % 60:02}\n\n", "bold")
+        action = "Encrypting" if self.app.is_conversion else "Installing"
+        text = create_text(f"{action}, {seconds // 60}:{seconds % 60:02}\n\n", "bold")
         for step in self.steps:
-            is_current = bool(done_titles) and step == done_titles[-1]
-            marker = glyphs.pointer if is_current else glyphs.check if step in done_titles else ""
-            text.append(f"{marker:<3}{step}\n", "bold" if is_current else "")
+            is_current = bool(done_titles) and step.title == done_titles[-1]
+            marker = glyphs.pointer if is_current else glyphs.check if step.title in done_titles else ""
+            text.append(f"{marker:<3}{step.title}\n", "bold" if is_current else "")
+        current_step = next((step for step in self.steps if done_titles and step.title == done_titles[-1]), None)
+        if current_step and current_step.interruption:
+            text.append(f"\n{current_step.interruption}\n")
         return text
 
     def update_progress(self) -> None:
         return_code = self.installation.poll()
         self.installation.log.read()
         self.query_one("#steps", Static).update(self.describe_steps())
-        output = [line for line in self.installation.log.lines if line][-OUTPUT_LINE_COUNT:]
+        line_count = min(self.query_one("#output").size.height or OUTPUT_LINE_COUNT, OUTPUT_LINE_COUNT)
+        output = [line for line in self.installation.log.lines if line][-line_count:]
         width = max(self.size.width - 2, 20)
         self.query_one("#output", Static).update(create_text("\n".join(line[:width] for line in output)))
         if return_code is not None:
@@ -291,7 +312,10 @@ class ProgressScreen(Screen):
         if not self.is_interrupt_pending:
             self.is_interrupt_pending = True
             self.query_one(Hints).show(
-                "Ctrl+C again stops the installation and leaves the disk unfinished", self.app.glyphs
+                "Ctrl+C again stops the encryption, which can go on later"
+                if self.app.is_conversion
+                else "Ctrl+C again stops the installation and leaves the disk unfinished",
+                self.app.glyphs,
             )
             self.interrupt_timer = self.set_timer(5, self.forget_interrupt)
             return
@@ -347,9 +371,12 @@ class OutcomeScreen(PageScreen):
     def compose(self) -> ComposeResult:
         log = self.installation.log
         has_failed = self.return_code != 0
+        failure, success = "The installation failed", "Arch Linux is installed"
+        if self.app.is_conversion:
+            failure, success = "The encryption stopped", "The system is encrypted"
         yield Header()
         with VerticalScroll(classes="page"):
-            yield Static(create_text("The installation failed" if has_failed else "Arch Linux is installed", "bold"))
+            yield Static(create_text(failure if has_failed else success, "bold"))
             yield Static(create_text(self.installation.read_outcome()), classes="gap", id="outcome")
             if has_failed:
                 last_lines = log.lines[: log.lines.index("==> Failed")] if "==> Failed" in log.lines else log.lines

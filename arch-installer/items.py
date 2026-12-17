@@ -3,12 +3,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import answers as rules
+from answers import DiskChoice
 from editors import (
     DiskEditor,
     Editor,
     HostNameEditor,
     KeyboardEditor,
     LocaleEditor,
+    PasswordEditor,
+    RecoveryKeyEditor,
     SecureBootEditor,
     SwapEditor,
     SystemSizeEditor,
@@ -36,6 +39,8 @@ def read_disk(app: "InstallerApp") -> str:
     choice = app.answers.disk_choice
     if choice is None:
         return "required"
+    if choice.is_installed:
+        return f"{choice.disk.name}, {'started' if choice.is_started else 'in place'}"
     return f"{choice.disk.name}, {'whole disk' if choice.is_whole else 'free space'}"
 
 
@@ -51,15 +56,35 @@ def read_swap(app: "InstallerApp") -> str:
     return "after the disk" if app.answers.disk_choice is None else f"{app.answers.swap_gib} GiB"
 
 
+def read_password(app: "InstallerApp") -> str:
+    return "password given" if app.answers.user_password else "required"
+
+
 def read_installation(app: "InstallerApp") -> str:
     missing_count = len(rules.find_missing_items(app.answers))
     return f"{missing_count} missing" if missing_count else "ready"
 
 
+def read_keyboard(app: "InstallerApp") -> str:
+    return ", ".join(layout.label for layout in app.answers.layouts)
+
+
+DISK_ITEM = Item(
+    "Disk",
+    read_disk,
+    "Where Arch Linux goes: a whole disk or the free space of one. An installed Arch Linux can also be encrypted "
+    "in place.",
+    DiskEditor,
+)
+SYSTEM_SIZE_ITEM = Item("System size", read_system_size, SystemSizeEditor.EXPLANATION, SystemSizeEditor)
+SWAP_ITEM = Item("Swap", read_swap, SwapEditor.EXPLANATION, SwapEditor)
+SECURE_BOOT_ITEM = Item(
+    "Secure Boot", lambda app: "yes" if app.answers.has_secure_boot else "no", "", SecureBootEditor
+)
 ITEMS = [
     Item(
         "Keyboard",
-        lambda app: ", ".join(layout.label for layout in app.answers.layouts),
+        read_keyboard,
         "The keyboard layouts of the desktop in their order. The first one is used at once here, so set it "
         "before typing a password.",
         KeyboardEditor,
@@ -79,9 +104,9 @@ ITEMS = [
         TimeZoneEditor,
         has_search=True,
     ),
-    Item("Disk", read_disk, "Where Arch Linux goes: a whole disk or the free space of one.", DiskEditor),
-    Item("System size", read_system_size, SystemSizeEditor.EXPLANATION, SystemSizeEditor),
-    Item("Swap", read_swap, SwapEditor.EXPLANATION, SwapEditor),
+    DISK_ITEM,
+    SYSTEM_SIZE_ITEM,
+    SWAP_ITEM,
     Item(
         "User",
         lambda app: app.answers.user_name or "required",
@@ -101,8 +126,47 @@ ITEMS = [
         VideoDriverEditor,
         has_search=True,
     ),
-    Item(
-        "Secure Boot", lambda app: "yes" if app.answers.has_secure_boot else "no", "", SecureBootEditor
-    ),
+    SECURE_BOOT_ITEM,
     Item("Install", read_installation, "", None),
 ]
+TYPING_ITEM = Item(
+    "Keyboard",
+    read_keyboard,
+    "The first layout is used at once here, so set it before typing a password. The installed system keeps its own "
+    "layouts.",
+    KeyboardEditor,
+    has_search=True,
+)
+PASSWORD_ITEM = Item(
+    "User",
+    read_password,
+    "The password that logs in to the installed system. It opens the encrypted home from then on.",
+    PasswordEditor,
+)
+CONVERSION_ITEMS = [
+    TYPING_ITEM,
+    DISK_ITEM,
+    SYSTEM_SIZE_ITEM,
+    SWAP_ITEM,
+    PASSWORD_ITEM,
+    SECURE_BOOT_ITEM,
+    Item("Encrypt", read_installation, "", None),
+]
+RESUMPTION_ITEMS = [
+    TYPING_ITEM,
+    DISK_ITEM,
+    Item(
+        "Recovery key",
+        lambda app: "given" if app.answers.recovery_key else "required",
+        "The key that was shown before the encryption started.",
+        RecoveryKeyEditor,
+    ),
+    PASSWORD_ITEM,
+    Item("Go on", read_installation, "", None),
+]
+
+
+def list_items(choice: DiskChoice | None) -> list[Item]:
+    if choice is None or not choice.is_installed:
+        return ITEMS
+    return RESUMPTION_ITEMS if choice.is_started else CONVERSION_ITEMS

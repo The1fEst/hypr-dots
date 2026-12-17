@@ -22,6 +22,7 @@ from catalog import (
     search_locales,
     search_time_zones,
 )
+from conversion import is_password_of
 from terminal import Field, PlainInput, PlainOptionList, create_text, format_bytes
 
 if TYPE_CHECKING:
@@ -278,6 +279,8 @@ class DiskEditor(Editor):
 
     def describe_choice(self, choice: DiskChoice) -> str:
         place = "whole disk" if choice.is_whole else "free space"
+        if choice.is_installed:
+            place = "go on encrypting" if choice.is_started else "encrypt in place"
         return f"{choice.disk.name}  {place}, {format_bytes(choice.size_bytes)}  {choice.disk.model}"
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
@@ -298,8 +301,9 @@ class DiskEditor(Editor):
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
         choice = self.choices[event.option_index]
-        self.answers.system_gib, self.answers.swap_gib = self.menu.choose_sizes(choice)
-        self.answers.disk_choice = choice
+        if choice.is_installed and choice.disk.system.reason:
+            return
+        self.answers.choose_disk(choice, self.menu.choose_sizes(choice))
         self.close()
 
 
@@ -367,8 +371,8 @@ class SystemSizeEditor(SizeEditor):
         return self.answers.system_gib
 
     def find_range(self) -> range:
-        volume_gib = self.answers.disk_choice.volume_gib
-        return rules.find_system_range(volume_gib, self.answers.swap_gib, self.menu.computer.has_tpm)
+        has_tpm = self.menu.computer.has_tpm
+        return rules.find_system_size_range(self.answers.disk_choice, self.answers.swap_gib, has_tpm)
 
     def replace_size(self, size: int) -> tuple[int, int]:
         return size, self.answers.swap_gib
@@ -384,7 +388,7 @@ class SwapEditor(SizeEditor):
         return self.answers.swap_gib
 
     def find_range(self) -> range:
-        return range(self.answers.system_gib - rules.MIN_SYSTEM_GIB + 1)
+        return rules.find_swap_size_range(self.answers.disk_choice, self.answers.system_gib)
 
     def replace_size(self, size: int) -> tuple[int, int]:
         return self.answers.system_gib, size
@@ -464,6 +468,32 @@ class UserEditor(FormEditor):
         return error
 
 
+class PasswordEditor(FormEditor):
+    HINTS = "Enter take   Esc back"
+
+    def list_fields(self) -> list[tuple[str, str, bool]]:
+        user_name = self.answers.disk_choice.disk.system.user_name or "the user"
+        return [("user_password", f"The password of {user_name} in the installed system", True)]
+
+    def find_error(self, values: dict[str, str]) -> str:
+        password = values["user_password"]
+        password_hash = self.answers.disk_choice.disk.system.password_hash
+        error = rules.check_password(password, password)
+        if not error and password_hash and not is_password_of(password_hash, password):
+            return "That is not the password of the installed system."
+        return error
+
+
+class RecoveryKeyEditor(FormEditor):
+    HINTS = "Enter take   Esc back"
+
+    def list_fields(self) -> list[tuple[str, str, bool]]:
+        return [("recovery_key", "The recovery key, with its hyphens", False)]
+
+    def find_error(self, values: dict[str, str]) -> str:
+        return rules.check_recovery_key(values["recovery_key"])
+
+
 class HostNameEditor(FormEditor):
     HINTS = "Enter take   Esc back"
 
@@ -476,15 +506,20 @@ class HostNameEditor(FormEditor):
 
 class SecureBootEditor(Editor):
     def compose(self) -> ComposeResult:
-        yield PlainOptionList(create_text("yes, with keys of this computer"), create_text("no"), compact=True)
+        labels = ["yes, with keys of this computer", "no"]
+        if self.menu.has_enrolled_keys:
+            labels.remove("no")
+        elif not self.menu.has_secure_boot_tools:
+            labels = ["no"]
+        yield PlainOptionList(*map(create_text, labels), compact=True)
         yield Static(create_text(self.menu.explain_secure_boot()), classes="note")
 
     def on_mount(self) -> None:
         options = self.query_one(OptionList)
-        options.highlighted = 0 if self.answers.has_secure_boot else 1
+        options.highlighted = 0 if self.answers.has_secure_boot else options.option_count - 1
         options.focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.answers.has_secure_boot = event.option_index == 0
+        self.answers.wants_secure_boot = str(event.option.prompt) != "no"
         self.close()

@@ -8,8 +8,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from answers import GIB, Computer, Disk, Partition, find_missing_items, format_answers
-from backend import BackendError, Installation, LogReader, clean_line
+from answers import GIB, Computer, Disk, InstalledSystem, Partition, find_missing_items, format_answers
+from backend import BackendError, Installation, LogReader, Step, StepCatalog, clean_line
 from catalog import KeymapRow, Layout, Locale, TimeZone
 
 try:
@@ -32,7 +32,23 @@ COMPUTER = Computer(
     video_drivers=("amd",),
     disks=(Disk("vda", "Disk [1]", 500 * GIB, 100 * GIB, (Partition("vda1", 400 * GIB, "ntfs, [red]"),)),),
 )
-STEPS = ["Partitioning the disk", "Installing the desktop"]
+INSTALLED_COMPUTER = replace(
+    COMPUTER,
+    disks=(
+        replace(
+            COMPUTER.disks[0],
+            system=InstalledSystem(
+                user_name="bea", space_bytes=499 * GIB, used_bytes=200 * GIB, system_bytes=40 * GIB, swap_gib=16
+            ),
+        ),
+    ),
+)
+STEPS = StepCatalog(
+    [Step("Partitioning the disk"), Step("Installing the desktop")],
+    [Step("Making room", "Harmless."), Step("Encrypting the home", "Goes on later.")],
+    [Step("Making room", "Stranded.")],
+    [Step("Opening the encrypted system", "Goes on later.")],
+)
 DEADLINE_SECONDS = 10
 
 
@@ -118,7 +134,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
 
     async def open_item(self, pilot, name: str) -> None:
         options = pilot.app.screen.query_one("#items")
-        options.highlighted = [item.name for item in items.ITEMS].index(name)
+        options.highlighted = [item.name for item in pilot.app.screen.items].index(name)
         await pilot.press("enter")
         await pilot.pause()
 
@@ -340,6 +356,92 @@ signal.pause()
             await pilot.pause()
             self.assertIsInstance(app.screen, screens.MenuScreen)
             self.assertEqual((app.answers.system_gib, app.answers.swap_gib), (30, 0))
+
+    async def test_encryption_in_place(self) -> None:
+        self.backend.network_error = "There is no network."
+        self.backend.script = """
+import signal, sys
+open(sys.argv[1], "w").write("==> Making room\\n==> Encrypting the home\\n")
+signal.pause()
+"""
+        app = self.create_app(INSTALLED_COMPUTER)
+        async with app.run_test(size=(80, 25)) as pilot:
+            await self.open_item(pilot, "Disk")
+            self.assertIn("vda  encrypt in place, 500 GiB", self.read_screen(app))
+            await pilot.press("enter")
+            self.assertEqual((app.answers.system_gib, app.answers.swap_gib), (70, 16))
+            self.assertFalse(app.answers.has_secure_boot)
+            await self.open_item(pilot, "System size")
+            await pilot.press("ctrl+u", *"61", "enter")
+            self.assertIn("62 to 283 GiB", self.read_screen(app))
+            await pilot.press("ctrl+u", *"80", "enter")
+            await self.open_item(pilot, "Secure Boot")
+            self.assertIn("It needs a package", self.read_screen(app))
+            await pilot.press("escape")
+            await self.open_item(pilot, "User")
+            self.assertIn("The password of bea", self.read_screen(app))
+            await pilot.press(*"pw", "enter")
+            await self.open_item(pilot, "Encrypt")
+            self.assertIsInstance(app.screen, screens.RecoveryKeyScreen)
+            await pilot.press(*app.answers.recovery_key[-8:], "enter")
+            await pilot.pause()
+            self.assertIn("Copy the files you cannot lose to another disk first", self.read_screen(app))
+            self.assertIn("there is no way", self.read_screen(app))
+            await pilot.press(*"yes", "enter")
+            self.assertIsInstance(app.screen, screens.SummaryScreen)
+            await pilot.press("ctrl+u", *"vda", "enter")
+            await self.wait_for_text(pilot, "►  Encrypting the home")
+            self.addCleanup(self.backend.process.wait)
+            self.addCleanup(self.backend.process.terminate)
+            self.assertIn("Goes on later.", self.read_screen(app))
+            self.assertNotIn("Harmless.", self.read_screen(app))
+            self.assertEqual(
+                self.backend.received_answers.splitlines(),
+                [
+                    "DISK=vda",
+                    "DISK_SPACE=installed",
+                    "SYSTEM_GIB=80",
+                    "SWAP_GIB=16",
+                    "USER_PASSWORD=pw",
+                    "SECURE_BOOT=no",
+                    f"RECOVERY_KEY={app.answers.recovery_key}",
+                ],
+            )
+
+    async def test_interrupted_encryption_goes_on_with_the_recovery_key(self) -> None:
+        system = InstalledSystem(is_started=True)
+        disk = replace(COMPUTER.disks[0], system=system)
+        app = self.create_app(replace(COMPUTER, disks=(disk,)))
+        recovery_key = "-".join(["cbdefghi"] * 8)
+        async with app.run_test(size=(80, 25)) as pilot:
+            await self.open_item(pilot, "Disk")
+            await pilot.press("enter")
+            self.assertNotIn("Secure Boot", [item.name for item in app.screen.items])
+            self.assertEqual(find_missing_items(app.answers), ["Recovery key", "User"])
+            await self.open_item(pilot, "Recovery key")
+            await pilot.press(*"cbdefghi", "enter")
+            self.assertEqual(app.answers.recovery_key, "")
+            await pilot.press("ctrl+u", *recovery_key, "enter")
+            await self.open_item(pilot, "User")
+            await pilot.press(*"pw", "enter")
+            await self.open_item(pilot, "Go on")
+            self.assertIsInstance(app.screen, screens.SummaryScreen)
+            self.assertIn(f"RECOVERY_KEY={recovery_key}\n", format_answers(app.answers, app.computer))
+            self.assertEqual(app.list_steps(), STEPS.resumption)
+            await pilot.press("escape")
+            await self.open_item(pilot, "Disk")
+            await pilot.press("down", "enter")
+            self.assertNotIn(app.answers.recovery_key, ("", recovery_key))
+            self.assertEqual(app.answers.user_password, "")
+
+    async def test_unsupported_system_is_explained(self) -> None:
+        disk = replace(COMPUTER.disks[0], system=InstalledSystem(reason="It has three users."))
+        app = self.create_app(replace(COMPUTER, disks=(disk,)))
+        async with app.run_test(size=(80, 25)) as pilot:
+            await self.open_item(pilot, "Disk")
+            self.assertIn("It has three users.", self.read_screen(app))
+            await pilot.press("enter")
+            self.assertIsNone(app.answers.disk_choice)
 
     async def test_keyboard_limits(self) -> None:
         self.backend.has_no_console = True
