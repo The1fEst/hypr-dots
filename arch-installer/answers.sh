@@ -1,7 +1,7 @@
 SUPPORTED_ENCRYPTIONS=(home tpm password none)
 SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-eac linux-cachyos-lts)
 SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
-PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
+PACKAGE_ACCOUNTS=(avahi cups geoclue git greeter i2c nvidia-persistenced pcscd seat)
 KEYBOARD_LAYOUTS=us
 KEYBOARD_VARIANTS=
 KEYMAP=us

@@ -505,8 +505,8 @@ list_nvidia_packages() {
 list_packages() {
   local driver
   local packages=(
-    base base-devel btrfs-progs dosfstools git greetd "$KERNEL" linux-firmware mkinitcpio networkmanager
-    sof-firmware sudo tpm2-tss
+    base base-devel btrfs-progs cups dosfstools git greetd "$KERNEL" linux-firmware mkinitcpio
+    networkmanager nss-mdns sof-firmware sudo tpm2-tss ufw
   )
   case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
     GenuineIntel) packages+=(intel-ucode) ;;
@@ -585,6 +585,18 @@ write_fstab() {
   fi
 }
 
+configure_services() {
+  sed -i -E '/^hosts:/ s/ (resolve|files|dns)/ mdns_minimal [NOTFOUND=return] \1/' "$TARGET/etc/nsswitch.conf"
+  grep '^hosts:.* mdns_minimal ' "$TARGET/etc/nsswitch.conf" >/dev/null ||
+    fail "/etc/nsswitch.conf does not have the line to add mdns_minimal to."
+  # ufw enable would load the rules into the kernel of the ISO, whose network arch-chroot shares.
+  sed -i 's/^ENABLED=.*/ENABLED=yes/' "$TARGET/etc/ufw/ufw.conf"
+  grep -x 'ENABLED=yes' "$TARGET/etc/ufw/ufw.conf" >/dev/null ||
+    fail "/etc/ufw/ufw.conf does not have the line that turns ufw on."
+  run_in_target systemctl enable NetworkManager.service systemd-timesyncd.service systemd-boot-update.service \
+    avahi-daemon.service cups.path cups.socket ufw.service
+}
+
 configure_system() {
   write_fstab >"$TARGET/etc/fstab"
   echo "$HOST_NAME" >"$TARGET/etc/hostname"
@@ -606,7 +618,7 @@ configure_system() {
   fi
   unset USER_PASSWORD ROOT_PASSWORD DISK_PASSWORD RECOVERY_KEY
   (umask 0337 && echo '%wheel ALL=(ALL:ALL) ALL' >"$TARGET/etc/sudoers.d/wheel")
-  run_in_target systemctl enable NetworkManager.service systemd-timesyncd.service systemd-boot-update.service
+  configure_services
 }
 
 install_desktop() {

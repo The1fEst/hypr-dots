@@ -931,6 +931,7 @@ install_system "$1"
                 self.assertNotIn("top-secret-password", output)
                 self.assertNotIn(RECOVERY_KEY, output)
                 self.assertNotIn("command not found", output)
+                self.assertNotIn("ufw.conf", output)
                 if phase == "untouched":
                     self.assertIn(f"HOOKS=({NEW_HOOKS})", output)
                     self.assertIn("rootflags=subvol=/@ rw mitigations=off", output)

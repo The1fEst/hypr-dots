@@ -156,7 +156,11 @@ check_computer() {
   TARGET=$SCRATCH/target
   HOME_DIRECTORY=$TARGET/home/${USER_NAME:-}
   TABLE_BACKUP=$SCRATCH/partition-table.dump
-  mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system} "$TARGET/var/log"
+  mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system,ufw} "$TARGET/var/log"
+  if [[ $DISK_SPACE != installed ]]; then
+    echo "hosts: files dns" >"$TARGET/etc/nsswitch.conf"
+    echo "ENABLED=no" >"$TARGET/etc/ufw/ufw.conf"
+  fi
   if is_eac_kernel; then
     check_eac_requirements
   fi

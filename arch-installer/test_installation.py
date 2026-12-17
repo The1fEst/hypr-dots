@@ -69,6 +69,7 @@ class AnswersTest(unittest.TestCase):
     ]
     REJECTED_VALUES = [
         ("is_user_name", "greeter"),
+        ("is_user_name", "cups"),
         ("is_user_name", "Ann"),
         ("is_host_name", "-pc"),
         ("is_size", "010"),
@@ -424,6 +425,36 @@ grep -c sd-encrypt "$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
                 self.assertEqual(result.stdout.splitlines(), [options, encryption_hook_count], result.stderr)
 
 
+class ServiceTest(unittest.TestCase):
+    SCRIPT = """
+TARGET=$1
+run_in_target() { echo "$*"; }
+configure_services
+"""
+
+    def configure(self, hosts: str, ufw: str) -> tuple[subprocess.CompletedProcess, str, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            nsswitch_config = Path(directory, "etc/nsswitch.conf")
+            ufw_config = Path(directory, "etc/ufw/ufw.conf")
+            ufw_config.parent.mkdir(parents=True)
+            nsswitch_config.write_text(hosts)
+            ufw_config.write_text(ufw)
+            return run_bash(self.SCRIPT, directory), nsswitch_config.read_text(), ufw_config.read_text()
+
+    def test_printers_are_found_and_the_firewall_is_on(self) -> None:
+        hosts = "passwd: files systemd\nhosts: mymachines {}resolve [!UNAVAIL=return] files myhostname dns\n"
+        result, nsswitch_config, ufw_config = self.configure(hosts.format(""), "# on\nENABLED=no\nLOGLEVEL=low\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(nsswitch_config, hosts.format("mdns_minimal [NOTFOUND=return] "))
+        self.assertEqual(ufw_config, "# on\nENABLED=yes\nLOGLEVEL=low\n")
+        self.assertRegex(result.stdout, "^systemctl enable .* avahi-daemon.service cups.path cups.socket ufw.service\n$")
+
+    def test_unexpected_files_are_refused(self) -> None:
+        for hosts, ufw in (("passwd: files\n", "ENABLED=no\n"), ("hosts: files dns\n", "LOGLEVEL=low\n")):
+            with self.subTest(hosts=hosts):
+                self.assertEqual(self.configure(hosts, ufw)[0].returncode, 1)
+
+
 class EasyAntiCheatTest(unittest.TestCase):
     def test_needs_secure_boot(self) -> None:
         for secure_boot, status in (("yes", 0), ("no", 1)):
@@ -586,6 +617,7 @@ has_usable_tpm() {{ :; }}
                 self.assertEqual(result.stdout.count("cryptsetup luksFormat"), volume_count)
                 self.assertNotIn(self.PASSWORD, result.stdout + result.stderr)
                 self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
+                self.assertNotRegex(result.stdout, "ufw (enable|allow)")
                 self.assertNotIn("command not found", result.stdout + result.stderr)
 
     def test_encryption_decides_about_the_volumes(self) -> None:
