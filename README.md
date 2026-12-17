@@ -68,7 +68,7 @@ the summary are confirmed, the summary with the name of the disk to erase or wit
 |---|---|
 | `--dry-run` | shows the whole menu on any Arch Linux computer with `python-textual`, then prints the commands of each step without running them |
 | `--ascii` | draws the menu without line and block characters |
-| `--answers FILE` | installs without the menu; `--help` describes the file |
+| `--answers FILE` | installs or encrypts in place without the menu; `--help` describes the file |
 
 The installer reads `main` of this repository, clones it into `~/.local/share/hypr-dots` of the new user
 and runs `install.sh` from there. `HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the environment name another
@@ -128,6 +128,60 @@ Discards stay off: the SSD is not told which blocks are free, since that would s
 the disk is. To turn them on for the system, edit `/etc/kernel/cmdline` and run `sudo mkinitcpio -P`: with
 a TPM, append `,discard` to the value of `rd.luks.options`, and without one, add
 `rd.luks.options=discard`.
+
+### Encrypt an installed Arch Linux in place
+
+On the same menu a disk with an installed Arch Linux also offers `encrypt in place`. It gives that system
+the partitions, the encryption and the login described above and keeps its packages, settings and files.
+Copy the files you cannot lose to another disk first, and detach that disk if it is a clone.
+
+Everything else is refused with the reason:
+
+- UEFI, a TPM 2, and a GPT disk with two partitions: the EFI system partition on `/boot`, with
+  systemd-boot and unified kernel images, and btrfs on this one partition with `@`, `@home`, `@log` and `@pkg`
+- one mkinitcpio preset and one user, with a password and the home in `/home`
+- no other disk that needs a file of the home or a kernel parameter to open: use `/etc/crypttab` with a key
+  outside the home
+- the proscenio login screen: run `./install.sh packages` and `./install.sh login` first
+- no hibernated system
+
+To use Secure Boot, run `sudo pacman -S sbctl` before. No package is installed on the way.
+
+| Step | What happens | After an interruption |
+|---|---|---|
+| Reading every block of the old system | a btrfs scrub and a read of the whole partition, which stop at a damaged file or sector | the old system starts, the installer begins anew |
+| Making room, encrypting the new system partition | the old swap file is deleted, btrfs and its partition shrink, a LUKS2 partition is added behind them and cleared of old contents | the same, the old system has no swap |
+| Copying, comparing and setting up the system | `@`, `@log` and `@pkg` are copied and compared by checksum, a kernel image is built for a test | the same |
+| Preparing the home | a snapshot of `@home` becomes `@home-<user>`, with the files of the user at its root | the same |
+| Encrypting the home | the old boot files are deleted, then `cryptsetup reencrypt` encrypts the partition where it is. **From here there is no way back** | only the ISO starts: run the installer again, it goes on with the recovery key, or begins anew if the encryption had not started |
+| Checking the encrypted home, installing the boot loader | the keys are enrolled and tried, the home is scrubbed and compared. If that finds damage, the old subvolumes stay | the same |
+| Setting up Secure Boot, removing the old system | `@`, `@home`, `@log` and `@pkg` are deleted | run the installer again, it finishes with the recovery key and the first answer about Secure Boot |
+
+What differs afterwards:
+
+- The EFI system partition is on `/efi`, the kernels are in `/boot` on the encrypted system partition.
+- `/etc/fstab` and `/etc/kernel/cmdline` keep the entries and parameters that do not concern the old
+  partitions. The hooks of mkinitcpio are in `/etc/mkinitcpio.conf.d/zz-install-arch.conf`; the modules,
+  binaries and files of `/etc/mkinitcpio.conf` stay.
+- Disks mounted inside the home are in `/mnt/<name>`, with links at their old places.
+- Lingering is off for the user, since nothing can run from a closed home.
+- The subvolumes `/var/lib/machines` and `/var/lib/portables` are plain directories.
+
+To give up while the old system still starts, delete the partition named `System (copying)`, grow the second
+partition to the end of the disk and run `sudo btrfs filesystem resize max /`. The swap file has to be
+made again, and a subvolume `@home-<user>` can be deleted.
+
+Without the menu the answers file has these lines, and the same file goes on after an interruption:
+
+```
+DISK=nvme0n1
+DISK_SPACE=installed
+SYSTEM_GIB=230
+SWAP_GIB=64
+USER_PASSWORD=the present password of the user
+RECOVERY_KEY=eight groups of eight letters of cbdefghijklnrtuv, joined by hyphens
+SECURE_BOOT=no
+```
 
 ### Secure Boot
 
