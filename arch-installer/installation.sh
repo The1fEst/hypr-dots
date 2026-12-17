@@ -31,6 +31,12 @@ ENROLLMENT_OPTIONS=(--microsoft)
 MOUNT_OPTIONS=noatime,compress=zstd
 HOME_MOUNT_OPTIONS=$MOUNT_OPTIONS,nodev,nosuid
 TPM_OPTIONS=(--tpm2-device=auto --tpm2-public-key= --tpm2-pcrlock=)
+MIRROR_LIST=/etc/pacman.d/mirrorlist
+MIRROR_DIRECTORY=/run/install-arch/mirrors
+MIRROR_COUNT=20
+MIRROR_MAX_DELAY_SECONDS=7200
+MIRROR_TIMEOUT_SECONDS=90
+PACSTRAP_ATTEMPTS=3
 STEPS=(
   "Checking the computer:check_computer"
   "Partitioning the disk:partition_disk"
@@ -54,6 +60,7 @@ STEP=
 STEP_INTERRUPTION=
 FREE_START_SECTOR=0
 HAS_NEW_PARTITIONS=0
+HAS_RANKED_CACHYOS_MIRRORS=0
 ESP_UUID=
 NEW_PARTITION_UUIDS=()
 TARGET_MAPPINGS=()
@@ -90,8 +97,48 @@ check_computer() {
   elif is_opened_by_tpm; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
   fi
+  rank_mirrors
   if is_cachyos_kernel; then
     check_cachyos_packages
+  fi
+}
+
+fetch_rate_mirrors() {
+  local cache=$MIRROR_DIRECTORY/cache package
+  rm -rf "$MIRROR_DIRECTORY"
+  mkdir -p "$cache" "$MIRROR_DIRECTORY/root"
+  systemctl start pacman-init.service || true
+  timeout "$MIRROR_TIMEOUT_SECONDS" pacman -Sy --needed --noconfirm archlinux-keyring &&
+    timeout "$MIRROR_TIMEOUT_SECONDS" pacman -Sw --noconfirm --cachedir "$cache" rate-mirrors || return
+  for package in "$cache"/*.pkg.tar.zst; do
+    bsdtar -xf "$package" -C "$MIRROR_DIRECTORY/root" usr || return
+  done
+}
+
+rate_mirrors() {
+  local file=$1
+  shift
+  timeout -k 5 "$MIRROR_TIMEOUT_SECONDS" env LD_LIBRARY_PATH="$MIRROR_DIRECTORY/root/usr/lib" \
+    "$MIRROR_DIRECTORY/root/usr/bin/rate-mirrors" --allow-root --protocol https \
+    --max-mirrors-to-output "$MIRROR_COUNT" --disable-comments-in-file --disable-untested-fallback \
+    --save "$file" "$@" >/dev/null 2>&1 &&
+    grep -q '^Server = https://' "$file"
+}
+
+rank_mirrors() {
+  local ranked_list=$MIRROR_DIRECTORY/mirrorlist
+  local servers
+  if ! fetch_rate_mirrors || ! rate_mirrors "$ranked_list" arch --max-delay "$MIRROR_MAX_DELAY_SECONDS" ||
+    ! install -m 644 "$ranked_list" "$MIRROR_LIST.new" || ! mv -f "$MIRROR_LIST.new" "$MIRROR_LIST"; then
+    echo "The mirrors could not be ranked, the ones of the ISO stay."
+    return
+  fi
+  is_cachyos_kernel || return 0
+  rate_mirrors "$MIRROR_DIRECTORY/cachyos" cachyos || return 0
+  servers=$(sed -n 's|^Server = \(https://.*\)/\$arch/\$repo$|\1|p' "$MIRROR_DIRECTORY/cachyos")
+  if [[ -n $servers ]]; then
+    mapfile -t CACHYOS_SERVERS <<<"$servers"
+    HAS_RANKED_CACHYOS_MIRRORS=1
   fi
 }
 
@@ -535,7 +582,7 @@ list_packages() {
 }
 
 install_base() {
-  local names packages
+  local names packages attempt
   local pacman_config=/etc/pacman.conf
   if is_cachyos_kernel; then
     pacman_config=$CACHYOS_PACMAN_CONFIG
@@ -544,8 +591,15 @@ install_base() {
   mapfile -t packages <<<"$names"
   systemctl start pacman-init.service || true
   pacman -Sy --needed --noconfirm archlinux-keyring
-  pacstrap -C "$pacman_config" -K "$TARGET" "${packages[@]}"
+  for ((attempt = 1; ; attempt++)); do
+    pacstrap -C "$pacman_config" -K "$TARGET" "${packages[@]}" && break
+    ((attempt < PACSTRAP_ATTEMPTS)) || fail "The packages could not be installed in $attempt attempts."
+    echo "Installing the packages failed, trying again."
+  done
   if is_cachyos_kernel; then
+    if ((HAS_RANKED_CACHYOS_MIRRORS)); then
+      write_cachyos_mirror_lists "$TARGET/etc/pacman.d"
+    fi
     add_cachyos_repositories "$TARGET/etc/pacman.conf" "$(find_cpu_level)"
     run_in_target pacman-key --populate cachyos
   fi

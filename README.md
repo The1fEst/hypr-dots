@@ -75,6 +75,8 @@ and runs `install.sh` from there. `HYPR_DOTS_URL` and `HYPR_DOTS_BRANCH` in the 
 source. The log is `/var/log/install-arch.log`, on the ISO and in the new system. An installation
 from the menu goes on when the connection to the terminal is lost.
 
+Before the disk is touched it ranks the mirrors with `rate-mirrors`, and `pacstrap` is tried three times.
+
 It installs to a whole disk or into the largest free space of a GPT disk, where it leaves the existing
 partitions as they are. Either needs 41 GiB, 31 GiB without a home partition. The system beside it starts
 from the boot menu of the firmware, not from that of systemd-boot. If the installation into free space

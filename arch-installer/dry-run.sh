@@ -106,6 +106,13 @@ write_cachyos_mirror_lists() {
   echo "  write the mirror lists of CachyOS to $1" >&2
 }
 
+rank_mirrors() {
+  echo "  rank the mirrors of the ISO" >&2
+  if is_cachyos_kernel; then
+    HAS_RANKED_CACHYOS_MIRRORS=1
+  fi
+}
+
 timeout() {
   if [[ $2 == pacman-key ]]; then
     "${@:2}"
@@ -164,6 +171,7 @@ check_computer() {
   if is_eac_kernel; then
     check_eac_requirements
   fi
+  rank_mirrors
   if is_cachyos_kernel; then
     CACHYOS_DIRECTORY=$SCRATCH/cachyos
     CACHYOS_PACMAN_CONFIG=$CACHYOS_DIRECTORY/pacman.conf

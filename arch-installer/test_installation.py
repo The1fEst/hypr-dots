@@ -42,14 +42,28 @@ disk.img1 : start=        2048, size=      409600, type=C12A7328-F81F-11D2-BA4B-
 """
 
 
+UNSTUBBED_COMMANDS = ("systemctl", "pacman", "pacman-key", "pacstrap", "mount", "umount", "arch-chroot")
+
+
 def run_bash(script: str, *arguments: str, **environment: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["bash", "-c", f'source "{DIRECTORY}/installation.sh"\n{script}', "test", *arguments],
-        capture_output=True,
-        text=True,
-        env=os.environ | environment,
-        timeout=60,
+    guards = "".join(
+        f'{name}() {{ echo "{name} is not stubbed: $*" >&2; return 1; }}\n' for name in UNSTUBBED_COMMANDS
     )
+    with tempfile.TemporaryDirectory() as sandbox:
+        return subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'source "{DIRECTORY}/installation.sh"\n{guards}'
+                f'MIRROR_DIRECTORY="{sandbox}/mirrors" MIRROR_LIST="{sandbox}/mirrorlist"\n{script}',
+                "test",
+                *arguments,
+            ],
+            capture_output=True,
+            text=True,
+            env=os.environ | environment,
+            timeout=60,
+        )
 
 
 class AnswersTest(unittest.TestCase):
@@ -299,6 +313,123 @@ list_packages
                 self.assertEqual(packages, [f"linux-firmware-{name}" for name in names], result.stderr)
 
 
+class MirrorsTest(unittest.TestCase):
+    OLD_LIST = "Server = https://old.example.org/$repo/os/$arch"
+    FAKE_RATE_MIRRORS = """#!/usr/bin/env bash
+while (($#)); do
+  case $1 in
+    --save) file=$2; shift ;;
+    arch | cachyos) kind=$1 ;;
+  esac
+  shift
+done
+case $FAKE_MODE:$kind in
+  fail:* | cachyos-fails:cachyos) exit 1 ;;
+  empty:*) : >"$file" ;;
+  *:arch) printf 'Server = https://a.example.org/$repo/os/$arch\\nServer = https://b.example.org/$repo/os/$arch\\n' >"$file" ;;
+  *:cachyos) printf 'Server = https://c.example.org/repo/$arch/$repo\\nServer = https://d.example.org/cachyos/$arch/$repo\\n' >"$file" ;;
+esac
+"""
+    SCRIPT = """
+MIRROR_DIRECTORY=$1/mirrors MIRROR_LIST=$1/mirrorlist MIRROR_TIMEOUT_SECONDS=10 KERNEL=linux-cachyos
+fetch_rate_mirrors() { [[ $FAKE_MODE != no-package ]]; }
+echo "$OLD_LIST" >"$MIRROR_LIST"
+rank_mirrors
+cat "$MIRROR_LIST"
+printf '%s\\n' "${CACHYOS_SERVERS[@]}"
+write_cachyos_mirror_lists "$1"
+cat "$1"/cachyos{,-v3,-v4}-mirrorlist
+"""
+    OLD_SERVERS = ["https://cdn77.cachyos.org/repo", "https://mirror.cachyos.org/repo"]
+    NOT_RANKED = "The mirrors could not be ranked, the ones of the ISO stay."
+
+    def rank(self, mode: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory, "mirrors/root/usr/bin/rate-mirrors")
+            tool.parent.mkdir(parents=True)
+            tool.write_text(self.FAKE_RATE_MIRRORS)
+            tool.chmod(0o755)
+            result = run_bash(self.SCRIPT, directory, FAKE_MODE=mode, OLD_LIST=self.OLD_LIST)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    @staticmethod
+    def build_cachyos_lists(servers: list[str]) -> list[str]:
+        return [f"Server = {server}/$arch{suffix}/$repo" for suffix in ("", "_v3", "_v4") for server in servers]
+
+    def test_ranked_mirrors_replace_the_old_ones(self) -> None:
+        servers = ["https://c.example.org/repo", "https://d.example.org/cachyos"]
+        self.assertEqual(
+            self.rank("ok"),
+            ["Server = https://a.example.org/$repo/os/$arch", "Server = https://b.example.org/$repo/os/$arch"]
+            + servers
+            + self.build_cachyos_lists(servers),
+        )
+
+    def test_failed_ranking_keeps_the_old_lists(self) -> None:
+        for mode in ("fail", "empty", "no-package"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    self.rank(mode),
+                    [self.NOT_RANKED, self.OLD_LIST] + self.OLD_SERVERS + self.build_cachyos_lists(self.OLD_SERVERS),
+                )
+
+    def test_failed_ranking_of_cachyos_keeps_only_its_servers(self) -> None:
+        lines = self.rank("cachyos-fails")
+        self.assertEqual(
+            lines[:2],
+            ["Server = https://a.example.org/$repo/os/$arch", "Server = https://b.example.org/$repo/os/$arch"],
+        )
+        self.assertEqual(lines[2:], self.OLD_SERVERS + self.build_cachyos_lists(self.OLD_SERVERS))
+
+    def test_mirrors_are_ranked_before_the_packages_of_cachyos_are_checked(self) -> None:
+        script = """
+KERNEL=linux-cachyos ENCRYPTION=password
+claim_computer() { :; }
+check_network() { :; }
+rank_mirrors() { echo ranked; }
+check_cachyos_packages() { echo checked; }
+check_computer
+"""
+        self.assertEqual(run_bash(script).stdout.splitlines(), ["ranked", "checked"])
+
+
+class PackageInstallationTest(unittest.TestCase):
+    SCRIPT = """
+TARGET=/mnt KERNEL=$1 HAS_RANKED_CACHYOS_MIRRORS=$2 PACSTRAP_ATTEMPTS=3 failures=$3 count=0
+list_packages() { echo base; }
+systemctl() { :; }
+pacman() { :; }
+pacstrap() { echo pacstrap; ((++count > failures)) || return 1; }
+find_cpu_level() { :; }
+add_cachyos_repositories() { :; }
+run_in_target() { :; }
+write_cachyos_mirror_lists() { echo "lists $1"; }
+install_base
+"""
+
+    def install(self, kernel: str, has_ranked_mirrors: int, failures: int) -> subprocess.CompletedProcess:
+        return run_bash(self.SCRIPT, kernel, str(has_ranked_mirrors), str(failures))
+
+    def test_failed_installation_is_repeated(self) -> None:
+        for failures, status, count in ((0, 0, 1), (2, 0, 3), (3, 1, 3)):
+            with self.subTest(failures=failures):
+                result = self.install("linux", 0, failures)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.count("pacstrap"), count)
+                self.assertEqual("could not be installed in 3 attempts" in result.stderr, status == 1)
+
+    def test_ranked_lists_of_cachyos_go_to_the_new_system(self) -> None:
+        for kernel, has_ranked_mirrors, is_written in (
+            ("linux-cachyos", 1, True),
+            ("linux-cachyos", 0, False),
+            ("linux", 1, False),
+        ):
+            with self.subTest(kernel=kernel, has_ranked_mirrors=has_ranked_mirrors):
+                result = self.install(kernel, has_ranked_mirrors, 0)
+                self.assertEqual("lists /mnt/etc/pacman.d" in result.stdout, is_written, result.stderr)
+
+
 class CachyosTest(unittest.TestCase):
     PACMAN_CONFIG = """[options]
 HoldPkg     = pacman glibc
@@ -375,6 +506,7 @@ failing_command=$2
 claim_computer() { :; }
 check_network() { :; }
 has_usable_tpm() { :; }
+rank_mirrors() { :; }
 systemctl() { :; }
 write_cachyos_mirror_lists() { :; }
 add_cachyos_repositories() { :; }
@@ -469,6 +601,7 @@ KERNEL=linux-cachyos-eac ENCRYPTION=password ACPI_TABLES=$1
 claim_computer() { :; }
 check_network() { :; }
 check_cachyos_packages() { echo checked; }
+rank_mirrors() { :; }
 has_usable_tpm() { [[ $has_tpm == yes ]]; }
 has_tpm=$2
 check_computer
