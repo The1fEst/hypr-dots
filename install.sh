@@ -17,6 +17,12 @@ OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:
 SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
 GREETER_FILES=/usr/share/proscenio/greeter
 GREETD_CONFIG=/etc/greetd/config.toml
+GREETER_DROP_IN=/etc/systemd/system/greetd.service.d/proscenio.conf
+GREETER_TARGETS=(
+  "greetd.toml $GREETD_CONFIG"
+  "tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf"
+  "greetd-service.conf $GREETER_DROP_IN"
+)
 DISPLAY_MANAGER=/etc/systemd/system/display-manager.service
 
 MANAGED=(
@@ -100,7 +106,8 @@ usage() {
   echo "  update    rebuilds the meta package when the installed one is not the version"
   echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
   echo "            removes gnome-keyring as packages does, runs configs, then updates the"
-  echo "            greetd config of the proscenio login screen if it is in use"
+  echo "            greetd config, tmpfiles file and greetd drop-in of the proscenio login"
+  echo "            screen if it is in use"
   echo "  diff      shows how the configs in \$HOME differ from home/"
 }
 
@@ -203,7 +210,7 @@ update() {
   remove_gnome_keyring
   remove_google_sans_copies
   configs
-  update_greetd_config
+  update_greeter_files
 }
 
 install_shell() {
@@ -533,13 +540,26 @@ install_greeter_file() {
   sudo install -Dm644 "$source" "$target"
 }
 
-update_greetd_config() {
-  if [[ -f $GREETER_FILES/greetd.toml ]] &&
-    grep -qsE "^[[:space:]]*command[[:space:]]*=.*$GREETER_FILES/" "$GREETD_CONFIG" &&
-    ! cmp -s "$GREETER_FILES/greetd.toml" "$GREETD_CONFIG"; then
-    install_greeter_file greetd.toml "$GREETD_CONFIG"
-    echo "updated $GREETD_CONFIG, the login screen uses it from the next boot"
-  fi
+install_greeter_files() {
+  local entry
+  for entry in "${GREETER_TARGETS[@]}"; do
+    install_greeter_file "${entry% *}" "${entry#* }"
+  done
+}
+
+update_greeter_files() {
+  [[ -d $GREETER_FILES ]] &&
+    grep -qsE "^[[:space:]]*command[[:space:]]*=.*$GREETER_FILES/" "$GREETD_CONFIG" || return 0
+  local entry name target is_drop_in_changed=
+  for entry in "${GREETER_TARGETS[@]}"; do
+    name=${entry% *}
+    target=${entry#* }
+    [[ -f $GREETER_FILES/$name ]] && ! cmp -s "$GREETER_FILES/$name" "$target" || continue
+    install_greeter_file "$name" "$target"
+    [[ $target == "$GREETER_DROP_IN" ]] && is_drop_in_changed=1
+    echo "updated $target, the login screen uses it from the next boot"
+  done
+  [[ -z $is_drop_in_changed ]] || sudo systemctl daemon-reload
 }
 
 add_oo7_to_greetd() {
@@ -567,9 +587,7 @@ login() {
   ((EUID)) || fail "run this as the user who logs in, not as root"
   [[ -d $GREETER_FILES ]] || fail "the installed proscenio has no login screen, update it first"
   sudo pacman -S --needed --noconfirm greetd
-  install_greeter_file greetd.toml "$GREETD_CONFIG"
-  install_greeter_file tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf
-  install_greeter_file greetd-service.conf /etc/systemd/system/greetd.service.d/proscenio.conf
+  install_greeter_files
   sudo systemd-tmpfiles --create /etc/tmpfiles.d/proscenio-greeter.conf
   add_oo7_to_pam
   add_oo7_to_greetd
