@@ -75,12 +75,13 @@ class InstallerApp(App[ExitAction]):
     Input .input--selection { background: ansi_white; color: ansi_black; }
     .note, .gap, .layouts { margin: 0 0 1 0; }
     .error { color: ansi_red; text-style: bold; }
-    .page { height: 1fr; padding: 1 2 0 2; }
-    .question { height: auto; padding: 1 2 0 2; }
+    Rule { margin: 1 0 0 0; color: ansi_bright_black; }
+    .page { height: 1fr; padding: 0 2; }
+    .controls { height: auto; padding: 1 2 0 2; }
     #recovery-key { margin: 1 0; }
     #steps { height: auto; padding: 1 1 0 1; }
     #output { height: 1fr; padding: 0 1; }
-    #actions { max-height: 3; margin: 0 2 1 2; }
+    #actions { max-height: 3; margin: 1 0 0 0; }
     Log { height: 1fr; border: none; }
     """
 

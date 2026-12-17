@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -8,6 +9,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
+from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
 
 import answers as rules
@@ -23,7 +25,15 @@ from catalog import (
     search_time_zones,
 )
 from conversion import is_password_of
-from terminal import Field, PlainInput, PlainOptionList, create_text, format_bytes
+from terminal import (
+    Field,
+    PlainInput,
+    PlainOptionList,
+    arrange_parts,
+    create_text,
+    format_bytes,
+    format_option,
+)
 
 if TYPE_CHECKING:
     from menu import InstallerApp
@@ -101,18 +111,76 @@ class Editor(Vertical):
     def answers(self) -> Answers:
         return self.menu.answers
 
+    def compose(self) -> ComposeResult:
+        yield from arrange_parts(self.create_controls(), self.create_texts(), self.menu.glyphs)
+
+    def create_controls(self) -> Iterable[Widget]:
+        raise NotImplementedError
+
+    def create_texts(self) -> Iterable[Widget]:
+        return []
+
     def close(self) -> None:
         self.post_message(self.Closed())
+
+
+@dataclass(frozen=True)
+class Entry:
+    label: str
+    explanation: str
+    value: object
+
+
+class ChoiceEditor(Editor):
+    def create_controls(self) -> Iterable[Widget]:
+        yield PlainOptionList(compact=True)
+
+    def create_texts(self) -> Iterable[Widget]:
+        yield VerticalScroll(Static(id="details"))
+
+    def list_entries(self) -> list[Entry]:
+        raise NotImplementedError
+
+    def read_value(self) -> object:
+        raise NotImplementedError
+
+    def replace_value(self, value: object) -> None:
+        raise NotImplementedError
+
+    def on_mount(self) -> None:
+        self.show_entries(self.list_entries())
+        self.query_one(OptionList).focus()
+
+    def show_entries(self, entries: list[Entry]) -> None:
+        self.entries = entries
+        values = [entry.value for entry in entries]
+        options = self.query_one(OptionList)
+        options.set_options(
+            create_text(format_option(entry.label, entry.value == self.read_value(), self.menu.glyphs))
+            for entry in entries
+        )
+        options.highlighted = values.index(self.read_value()) if self.read_value() in values else 0
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        event.stop()
+        self.query_one("#details", Static).update(create_text(self.entries[event.option_index].explanation))
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.replace_value(self.entries[event.option_index].value)
+        self.close()
 
 
 class KeyboardEditor(Editor):
     HINTS = "Enter add or remove   F2 move to the front   Tab try it   Esc back"
     BINDINGS = [Binding("f2", "move_to_front", show=False)]
 
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         yield Static(classes="layouts")
         yield SearchList(self.search, "Search: german, us, colemak")
         yield Field(PlainInput(placeholder="Try the keys here"))
+
+    def create_texts(self) -> Iterable[Widget]:
         yield Static(classes="note")
 
     def on_mount(self) -> None:
@@ -177,7 +245,7 @@ class KeyboardEditor(Editor):
 
 
 class LocaleEditor(Editor):
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         yield SearchList(self.search, "Search: german, brazil, en_US")
 
     def on_mount(self) -> None:
@@ -188,9 +256,13 @@ class LocaleEditor(Editor):
 
     def search(self, query: str) -> list[tuple[str, Locale]]:
         return [
-            (f"{entry.description}  {entry.name}", entry)
+            (self.describe_locale(entry), entry)
             for entry in search_locales(self.menu.catalog.locales, query)
         ]
+
+    def describe_locale(self, entry: Locale) -> str:
+        label = f"{entry.description}  {entry.name}"
+        return format_option(label, entry.name == self.answers.locale, self.menu.glyphs)
 
     def on_choice(self, event: Choice) -> None:
         event.stop()
@@ -199,7 +271,7 @@ class LocaleEditor(Editor):
 
 
 class TimeZoneEditor(Editor):
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         yield SearchList(self.search, "Search: berlin, asia, +5, UTC+5:30")
 
     def on_mount(self) -> None:
@@ -217,7 +289,8 @@ class TimeZoneEditor(Editor):
 
     def describe_zone(self, zone: TimeZone, moment: datetime) -> str:
         local_time = moment.astimezone(ZoneInfo(zone.name))
-        return f"{format_offset(zone.find_offset(moment))}  {local_time:%H:%M}  {zone.name}"
+        label = f"{format_offset(zone.find_offset(moment))}  {local_time:%H:%M}  {zone.name}"
+        return format_option(label, zone.name == self.answers.time_zone, self.menu.glyphs)
 
     def on_choice(self, event: Choice) -> None:
         event.stop()
@@ -228,10 +301,12 @@ class TimeZoneEditor(Editor):
 class VideoDriverEditor(Editor):
     HINTS = "Enter add or remove   Esc back"
 
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
+        yield SearchList(self.search, "Search: nvidia")
+
+    def create_texts(self) -> Iterable[Widget]:
         driver_names = ", ".join(rules.VIDEO_DRIVERS[driver] for driver in self.menu.computer.video_drivers)
         yield Static(create_text(f"Found in this computer: {driver_names}"), classes="note")
-        yield SearchList(self.search, "Search: nvidia")
 
     def search(self, query: str) -> list[tuple[str, str]]:
         return [
@@ -251,13 +326,18 @@ class VideoDriverEditor(Editor):
 
 
 class DiskEditor(Editor):
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         self.choices = rules.list_disk_choices(self.menu.computer)
-        if not self.choices:
+        if self.choices:
+            labels = [create_text(self.describe_choice(choice)) for choice in self.choices]
+            yield PlainOptionList(*labels, compact=True)
+            yield Static(id="drawing")
+
+    def create_texts(self) -> Iterable[Widget]:
+        if self.choices:
+            yield VerticalScroll(Static(id="details"))
+        else:
             yield Static(create_text(self.explain_absence()))
-            return
-        yield PlainOptionList(*(create_text(self.describe_choice(choice)) for choice in self.choices), compact=True)
-        yield VerticalScroll(Static(id="disk-details"))
 
     def on_mount(self) -> None:
         if not self.choices:
@@ -281,21 +361,17 @@ class DiskEditor(Editor):
         place = "whole disk" if choice.is_whole else "free space"
         if choice.is_installed:
             place = "go on encrypting" if choice.is_started else "encrypt in place"
-        return f"{choice.disk.name}  {place}, {format_bytes(choice.size_bytes)}  {choice.disk.model}"
+        label = f"{choice.disk.name}  {place}, {format_bytes(choice.size_bytes)}  {choice.disk.model}"
+        return format_option(label, choice == self.answers.disk_choice, self.menu.glyphs)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         event.stop()
         choice = self.choices[event.option_index]
-        sizes = self.menu.choose_sizes(choice)
-        self.query_one("#disk-details", Static).update(
-            Text("\n").join(
-                [
-                    create_text(choice.disk.model),
-                    self.menu.describe_erasure(choice),
-                    create_text(""),
-                    self.menu.draw_disk(choice, *sizes),
-                ]
-            )
+        drawing = self.menu.draw_disk(choice, *self.menu.choose_sizes(choice))
+        self.query_one("#drawing", Static).update(drawing)
+        self.query_one("#drawing").display = bool(drawing)
+        self.query_one("#details", Static).update(
+            Text("\n").join([create_text(choice.disk.model), self.menu.describe_erasure(choice)])
         )
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
@@ -313,11 +389,13 @@ class SizeEditor(Editor):
     STEP_GIB = 1
     EXPLANATION = ""
 
-    def compose(self) -> ComposeResult:
-        yield Static(create_text(self.EXPLANATION), classes="note")
+    def create_controls(self) -> Iterable[Widget]:
         yield Field(PlainInput(str(self.read_size())))
         yield Static(classes="error")
-        yield Static(id="bar")
+        yield Static(id="drawing")
+
+    def create_texts(self) -> Iterable[Widget]:
+        yield Static(create_text(self.EXPLANATION), classes="note")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -341,7 +419,7 @@ class SizeEditor(Editor):
         is_valid = size is not None and size in sizes
         self.query_one(".error", Static).update(create_text("" if is_valid else f"{sizes[0]} to {sizes[-1]} GiB"))
         if is_valid:
-            self.query_one("#bar", Static).update(
+            self.query_one("#drawing", Static).update(
                 self.menu.draw_disk(self.answers.disk_choice, *self.replace_size(size))
             )
 
@@ -403,12 +481,15 @@ class FormEditor(Editor):
     def explain(self) -> str:
         return ""
 
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         for name, label, is_secret in self.list_fields():
             yield Static(create_text(label), classes="label")
             yield Field(PlainInput(self.read_value(name), password=is_secret, id=name))
         yield Static(classes="error")
-        yield Static(create_text(self.explain()), classes="note")
+
+    def create_texts(self) -> Iterable[Widget]:
+        if self.explain():
+            yield Static(create_text(self.explain()), classes="note")
 
     def on_mount(self) -> None:
         self.query(Input).first().focus()
@@ -504,22 +585,16 @@ class HostNameEditor(FormEditor):
         return rules.check_host_name(values["host_name"])
 
 
-class SecureBootEditor(Editor):
-    def compose(self) -> ComposeResult:
-        labels = ["yes, with keys of this computer", "no"]
+class SecureBootEditor(ChoiceEditor):
+    def list_entries(self) -> list[Entry]:
+        explanation = self.menu.explain_secure_boot()
+        entries = [Entry("yes, with keys of this computer", explanation, True), Entry("no", explanation, False)]
         if self.menu.has_enrolled_keys:
-            labels.remove("no")
-        elif not self.menu.has_secure_boot_tools:
-            labels = ["no"]
-        yield PlainOptionList(*map(create_text, labels), compact=True)
-        yield Static(create_text(self.menu.explain_secure_boot()), classes="note")
+            return entries[:1]
+        return entries if self.menu.has_secure_boot_tools else entries[1:]
 
-    def on_mount(self) -> None:
-        options = self.query_one(OptionList)
-        options.highlighted = 0 if self.answers.has_secure_boot else options.option_count - 1
-        options.focus()
+    def read_value(self) -> bool:
+        return self.answers.has_secure_boot
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        event.stop()
-        self.answers.wants_secure_boot = str(event.option.prompt) != "no"
-        self.close()
+    def replace_value(self, value: bool) -> None:
+        self.answers.wants_secure_boot = value

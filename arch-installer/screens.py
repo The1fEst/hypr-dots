@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import Enum
 
 from rich.text import Text
@@ -7,13 +7,15 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
+from textual.widget import Widget
 from textual.widgets import Input, Log, OptionList, Static
+from textual.widgets.option_list import Option
 
 import answers as rules
 from backend import Installation, Step
 from editors import Editor, SystemSizeEditor, SwapEditor
 from items import LABEL_WIDTH, Item, list_items
-from terminal import Field, Glyphs, PlainInput, PlainOptionList, create_text
+from terminal import Field, Glyphs, PlainInput, PlainOptionList, arrange_parts, create_text
 
 OUTPUT_LINE_COUNT = 7
 
@@ -72,14 +74,18 @@ class MenuScreen(Screen):
             is_missing = item.name in missing_items or (item.editor is None and missing_items)
             row = create_text(f"{item.name:<{LABEL_WIDTH}}", "bold")
             row.append(value, "bold red" if is_missing else "not bold")
-            rows.append(row)
-        options.set_options(rows)
+            rows.append(Option(row, id=item.name))
+        options.set_options([*rows[:-1], Option(" ", disabled=True), rows[-1]])
         names = [item.name for item in self.items]
-        options.highlighted = names.index(highlighted_name) if highlighted_name in names else 0
+        options.highlighted = options.get_option_index(highlighted_name) if highlighted_name in names else 0
 
     @property
     def highlighted_item(self) -> Item:
-        return self.items[self.query_one("#items", OptionList).highlighted or 0]
+        options = self.query_one("#items", OptionList)
+        return self.find_item(options.get_option_at_index(options.highlighted or 0))
+
+    def find_item(self, option: Option) -> Item:
+        return next(item for item in self.items if item.name == option.id)
 
     def is_editing(self) -> bool:
         return bool(self.query(Editor))
@@ -103,17 +109,22 @@ class MenuScreen(Screen):
         choice = app.answers.disk_choice
         if item.name in ("System size", "Swap") and choice is None:
             return create_text(f"Choose the disk first.\n\n{item.explanation}")
-        if item.name in ("System size", "Swap", "Disk") and choice is not None:
-            drawing = app.draw_disk(choice, app.answers.system_gib, app.answers.swap_gib)
-            return Text("\n\n").join([create_text(item.explanation), drawing])
         return create_text(item.explanation)
+
+    def create_drawings(self, item: Item) -> list[Static]:
+        answers = self.app.answers
+        if item.name not in ("System size", "Swap", "Disk") or answers.disk_choice is None:
+            return []
+        drawing = self.app.draw_disk(answers.disk_choice, answers.system_gib, answers.swap_gib)
+        return [Static(drawing)] if drawing else []
 
     def show_explanation(self) -> None:
         if self.is_editing():
             return
         pane = self.query_one("#pane")
         pane.remove_children()
-        pane.mount(Static(self.explain(self.highlighted_item)))
+        item = self.highlighted_item
+        pane.mount(*arrange_parts(self.create_drawings(item), [Static(self.explain(item))], self.app.glyphs))
         self.query_one(Hints).show(
             "{arrows} choose   Enter change   / search   Ctrl+C quit, nothing is changed", self.app.glyphs
         )
@@ -124,7 +135,7 @@ class MenuScreen(Screen):
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "items":
-            await self.open_item(self.items[event.option_index])
+            await self.open_item(self.find_item(event.option))
 
     async def action_search(self) -> None:
         if self.highlighted_item.has_search and not self.is_editing():
@@ -172,6 +183,19 @@ class PageScreen(Screen):
         Binding("pagedown", "scroll_page('down')", show=False),
     ]
 
+    def compose(self) -> ComposeResult:
+        controls = Vertical(*self.create_controls(), classes="controls")
+        texts = VerticalScroll(*self.create_texts(), classes="page")
+        yield Header()
+        yield from arrange_parts([controls], [texts], self.app.glyphs)
+        yield Hints()
+
+    def create_controls(self) -> Iterable[Widget]:
+        raise NotImplementedError
+
+    def create_texts(self) -> Iterable[Widget]:
+        raise NotImplementedError
+
     def action_scroll_page(self, direction: str) -> None:
         getattr(self.query_one(".page"), f"scroll_page_{direction}")()
 
@@ -179,25 +203,23 @@ class PageScreen(Screen):
 class RecoveryKeyScreen(PageScreen):
     BINDINGS = [Binding("escape", "app.pop_screen", show=False)]
 
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
         groups = self.app.answers.recovery_key.split("-")
-        yield Header()
-        with VerticalScroll(classes="page"):
-            yield Static(create_text("Recovery key", "bold"))
-            yield Static(
-                create_text(
-                    "Write this down and keep it away from this computer. It opens the encrypted disk when the "
-                    "password or the TPM cannot, for example after a firmware update. "
-                    "It cannot be shown after the installation."
-                    + (" After a power cut the encryption goes on only with it." if self.app.is_conversion else "")
-                )
+        yield Static(create_text("Recovery key", "bold"))
+        yield Static(create_text(f"{'-'.join(groups[:4])}-\n{'-'.join(groups[4:])}", "bold"), id="recovery-key")
+        yield Static(create_text("To go on, type its last group:"))
+        yield Field(PlainInput())
+        yield Static(classes="error")
+
+    def create_texts(self) -> Iterable[Widget]:
+        yield Static(
+            create_text(
+                "Write this down and keep it away from this computer. It opens the encrypted disk when the "
+                "password or the TPM cannot, for example after a firmware update. "
+                "It cannot be shown after the installation."
+                + (" After a power cut the encryption goes on only with it." if self.app.is_conversion else "")
             )
-            yield Static(create_text(f"{'-'.join(groups[:4])}-\n{'-'.join(groups[4:])}", "bold"), id="recovery-key")
-        with Vertical(classes="question"):
-            yield Static(create_text("To go on, type its last group:"))
-            yield Field(PlainInput())
-            yield Static(classes="error")
-        yield Hints()
+        )
 
     def on_mount(self) -> None:
         self.query_one(Hints).show("Enter go on   Esc back to the menu", self.app.glyphs)
@@ -218,26 +240,28 @@ class SummaryScreen(PageScreen):
         choice = self.app.answers.disk_choice
         return choice.disk.name if choice.is_whole or choice.is_installed else "yes"
 
-    def compose(self) -> ComposeResult:
+    def create_controls(self) -> Iterable[Widget]:
+        app = self.app
+        choice = app.answers.disk_choice
+        question = f"Type {self.expected_word} to "
+        if choice.is_installed:
+            question += "go on:" if choice.is_started else "encrypt the system on it:"
+        else:
+            question += f"erase {choice.disk.name} and install:" if choice.is_whole else "install:"
+        yield Static(create_text(question))
+        yield Field(PlainInput())
+        yield Static(classes="error")
+        drawing = app.draw_disk(choice, app.answers.system_gib, app.answers.swap_gib)
+        if drawing:
+            yield Static(drawing)
+
+    def create_texts(self) -> Iterable[Widget]:
         app = self.app
         choice = app.answers.disk_choice
         rows = [f"{item.name:<{LABEL_WIDTH}}{item.read_value(app)}" for item in list_items(choice)[:-1]]
-        yield Header()
-        with VerticalScroll(classes="page"):
-            description = app.describe_plan(choice) if choice.is_installed else app.describe_erasure(choice)
-            yield Static(description, classes="gap")
-            yield Static(app.draw_disk(choice, app.answers.system_gib, app.answers.swap_gib), classes="gap")
-            yield Static(create_text("\n".join(rows)))
-        with Vertical(classes="question"):
-            question = f"Type {self.expected_word} to "
-            if choice.is_installed:
-                question += "go on:" if choice.is_started else "encrypt the system on it:"
-            else:
-                question += f"erase {choice.disk.name} and install:" if choice.is_whole else "install:"
-            yield Static(create_text(question))
-            yield Field(PlainInput())
-            yield Static(classes="error")
-        yield Hints()
+        description = app.describe_plan(choice) if choice.is_installed else app.describe_erasure(choice)
+        yield Static(description, classes="gap")
+        yield Static(create_text("\n".join(rows)))
 
     def on_mount(self) -> None:
         action = "start" if self.app.is_conversion else "install"
@@ -368,22 +392,20 @@ class OutcomeScreen(PageScreen):
         self.installation = installation
         self.return_code = return_code
 
-    def compose(self) -> ComposeResult:
-        log = self.installation.log
-        has_failed = self.return_code != 0
+    def create_controls(self) -> Iterable[Widget]:
         failure, success = "The installation failed", "Arch Linux is installed"
         if self.app.is_conversion:
             failure, success = "The encryption stopped", "The system is encrypted"
-        yield Header()
-        with VerticalScroll(classes="page"):
-            yield Static(create_text(failure if has_failed else success, "bold"))
-            yield Static(create_text(self.installation.read_outcome()), classes="gap", id="outcome")
-            if has_failed:
-                last_lines = log.lines[: log.lines.index("==> Failed")] if "==> Failed" in log.lines else log.lines
-                last_lines = [line for line in last_lines if line][-OUTPUT_LINE_COUNT:]
-                yield Static(create_text("\n".join(last_lines)), classes="gap")
+        yield Static(create_text(failure if self.return_code else success, "bold"))
         yield ActionList(*(create_text(label) for label, _ in self.list_actions()), compact=True, id="actions")
-        yield Hints()
+
+    def create_texts(self) -> Iterable[Widget]:
+        log = self.installation.log
+        yield Static(create_text(self.installation.read_outcome()), classes="gap", id="outcome")
+        if self.return_code:
+            last_lines = log.lines[: log.lines.index("==> Failed")] if "==> Failed" in log.lines else log.lines
+            last_lines = [line for line in last_lines if line][-OUTPUT_LINE_COUNT:]
+            yield Static(create_text("\n".join(last_lines)), classes="gap")
 
     def list_actions(self) -> list[tuple[str, Callable[[], object]]]:
         leave_action = ("Leave to the shell", lambda: self.app.exit(ExitAction.QUIT))

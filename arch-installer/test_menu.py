@@ -13,7 +13,6 @@ from backend import BackendError, Installation, LogReader, Step, StepCatalog, cl
 from catalog import KeymapRow, Layout, Locale, TimeZone
 
 try:
-    import items
     import menu
     import screens
     import terminal
@@ -50,6 +49,7 @@ STEPS = StepCatalog(
     [Step("Opening the encrypted system", "Goes on later.")],
 )
 DEADLINE_SECONDS = 10
+PANE_COLUMN = 37
 
 
 class LogReaderTest(unittest.TestCase):
@@ -134,7 +134,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
 
     async def open_item(self, pilot, name: str) -> None:
         options = pilot.app.screen.query_one("#items")
-        options.highlighted = [item.name for item in pilot.app.screen.items].index(name)
+        options.highlighted = options.get_option_index(name)
         await pilot.press("enter")
         await pilot.pause()
 
@@ -244,6 +244,28 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*"wrong", "enter")
             self.assertIsInstance(app.screen, screens.RecoveryKeyScreen)
 
+    async def test_text_is_set_apart_from_the_choices(self) -> None:
+        for glyphs, line in ((terminal.UNICODE_GLYPHS, "─"), (terminal.ASCII_GLYPHS, "-")):
+            with self.subTest(line=line):
+                app = self.create_app(glyphs=glyphs)
+                async with app.run_test(size=(80, 25)) as pilot:
+                    await self.open_item(pilot, "Secure Boot")
+                    rows = [row[PANE_COLUMN:].rstrip() for row in self.read_screen(app).splitlines()[1:]]
+                    self.assertEqual(rows[0], f"{glyphs.check} yes, with keys of this computer")
+                    self.assertEqual((rows[1].strip(), rows[2], set(rows[3])), ("no", "", {line}))
+                    self.assertTrue(rows[4].startswith("Without Secure Boot"), rows[4])
+
+    async def test_cursor_skips_the_gap_before_install(self) -> None:
+        app = self.create_app()
+        async with app.run_test(size=(80, 25)) as pilot:
+            await pilot.press("up")
+            self.assertEqual(app.screen.highlighted_item.name, "Install")
+            rows = [row[: PANE_COLUMN - 2].strip() for row in self.read_screen(app).splitlines()]
+            install_row = next(index for index, row in enumerate(rows) if row.startswith("Install"))
+            self.assertEqual(rows[install_row - 1], "")
+            await pilot.press("up")
+            self.assertEqual(app.screen.highlighted_item.name, "Secure Boot")
+
     async def test_wrong_input_is_refused(self) -> None:
         app = self.create_app()
         async with app.run_test(size=(80, 25)) as pilot:
@@ -268,7 +290,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*app.answers.recovery_key[-8:], "enter")
             await pilot.pause()
             text = self.read_screen(app)
-            self.assertIn("Everything on vda is erased:", text)
+            self.assertRegex(text, r"─{40,}\s+Everything on vda is erased:")
             self.assertIn("ntfs, [red]", text)
             self.assertNotIn("pw", text)
             await pilot.press(*"yes", "enter")
@@ -417,6 +439,7 @@ signal.pause()
             await self.open_item(pilot, "Disk")
             await pilot.press("enter")
             self.assertNotIn("Secure Boot", [item.name for item in app.screen.items])
+            self.assertNotIn("─", self.read_screen(app))
             self.assertEqual(find_missing_items(app.answers), ["Recovery key", "User"])
             await self.open_item(pilot, "Recovery key")
             await pilot.press(*"cbdefghi", "enter")
@@ -466,7 +489,8 @@ signal.pause()
                 while not app.network_error:
                     await pilot.pause(0.05)
             await self.fill_in(pilot)
-            app.screen.query_one("#items").highlighted = len(items.ITEMS) - 1
+            options = app.screen.query_one("#items")
+            options.highlighted = options.get_option_index("Install")
             await pilot.pause()
             self.assertIn("There is no network.", self.read_screen(app))
             self.backend.network_error = ""
@@ -487,7 +511,8 @@ signal.pause()
     async def test_colors_of_the_console(self) -> None:
         app = self.create_app()
         async with app.run_test(size=(80, 25)) as pilot:
-            app.screen.query_one("#items").highlighted = 3
+            options = app.screen.query_one("#items")
+            options.highlighted = options.get_option_index("Disk")
             await pilot.pause()
             self.assertEqual(self.read_bars(app), ["Disk          required"])
             await self.open_item(pilot, "Keyboard")
