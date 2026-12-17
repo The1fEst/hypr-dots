@@ -42,6 +42,7 @@ STEPS=(
 source "$INSTALLER/answers.sh"
 source "$INSTALLER/computer.sh"
 source "$INSTALLER/conversion.sh"
+source "$INSTALLER/cachyos.sh"
 
 STEP=
 STEP_INTERRUPTION=
@@ -80,6 +81,9 @@ check_computer() {
   check_network
   if [[ $USE_TPM == yes ]]; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
+  fi
+  if is_cachyos_kernel; then
+    check_cachyos_packages
   fi
 }
 
@@ -452,6 +456,7 @@ list_nvidia_packages() {
   case $KERNEL in
     linux) echo nvidia-open ;;
     linux-lts) echo nvidia-open-lts ;;
+    linux-cachyos*) echo "$KERNEL-nvidia-open" ;;
     *) echo "nvidia-open-dkms $KERNEL-headers" ;;
   esac
   echo nvidia-utils libva-nvidia-driver
@@ -460,8 +465,8 @@ list_nvidia_packages() {
 list_packages() {
   local driver
   local packages=(
-    base base-devel btrfs-progs dosfstools git greetd "$KERNEL" linux-firmware networkmanager sof-firmware
-    sudo tpm2-tss
+    base base-devel btrfs-progs dosfstools git greetd "$KERNEL" linux-firmware mkinitcpio networkmanager
+    sof-firmware sudo tpm2-tss
   )
   case $(awk '/^vendor_id/ { print $3; exit }' /proc/cpuinfo) in
     GenuineIntel) packages+=(intel-ucode) ;;
@@ -479,16 +484,27 @@ list_packages() {
   if [[ $SECURE_BOOT == yes ]]; then
     packages+=(sbctl)
   fi
+  if is_cachyos_kernel; then
+    packages+=("${CACHYOS_PACKAGES[@]}")
+  fi
   printf '%s\n' "${packages[@]}"
 }
 
 install_base() {
   local names packages
+  local pacman_config=/etc/pacman.conf
+  if is_cachyos_kernel; then
+    pacman_config=$CACHYOS_PACMAN_CONFIG
+  fi
   names=$(list_packages)
   mapfile -t packages <<<"$names"
   systemctl start pacman-init.service || true
   pacman -Sy --needed --noconfirm archlinux-keyring
-  pacstrap -K "$TARGET" "${packages[@]}"
+  pacstrap -C "$pacman_config" -K "$TARGET" "${packages[@]}"
+  if is_cachyos_kernel; then
+    add_cachyos_repositories "$TARGET/etc/pacman.conf" "$(find_cpu_level)"
+    run_in_target pacman-key --populate cachyos
+  fi
 }
 
 install_base_system() {

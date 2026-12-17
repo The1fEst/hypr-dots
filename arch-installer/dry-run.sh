@@ -32,7 +32,7 @@ print_command_with_secret() {
   cat >/dev/null
 }
 
-for name in blkdiscard bootctl btrfs chattr dd efibootmgr mkfs.btrfs mkfs.fat mount pacman pacstrap swapon \
+for name in blkdiscard bootctl btrfs chattr dd efibootmgr mkfs.btrfs mkfs.fat mount pacman pacman-key pacstrap swapon \
   sync sysctl systemctl systemd-cryptenroll systemd-cryptsetup udevadm umount; do
   eval "$name() { print_command $name \"\$@\"; }"
 done
@@ -98,6 +98,22 @@ reject_key() {
   echo "  check: $3 does not open $1" >&2
 }
 
+add_cachyos_repositories() {
+  echo "  add the CachyOS repositories for ${2:-x86-64} to ${1#"$TARGET"}" >&2
+}
+
+write_cachyos_mirror_lists() {
+  echo "  write the mirror lists of CachyOS to $1" >&2
+}
+
+timeout() {
+  if [[ $2 == pacman-key ]]; then
+    "${@:2}"
+  else
+    command timeout "$@"
+  fi
+}
+
 add_home_to_pam() {
   echo "  add pam_proscenio_home.so to ${1#"$TARGET"}" >&2
 }
@@ -141,6 +157,11 @@ check_computer() {
   HOME_DIRECTORY=$TARGET/home/${USER_NAME:-}
   TABLE_BACKUP=$SCRATCH/partition-table.dump
   mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system} "$TARGET/var/log"
+  if is_cachyos_kernel; then
+    CACHYOS_DIRECTORY=$SCRATCH/cachyos
+    CACHYOS_PACMAN_CONFIG=$CACHYOS_DIRECTORY/pacman.conf
+    check_cachyos_packages
+  fi
 }
 
 find_disk_layout() {

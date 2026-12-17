@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -11,6 +11,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 import answers as rules
 from answers import Answers, DiskChoice
@@ -128,10 +129,22 @@ class Editor(Vertical):
 class Entry:
     label: str
     explanation: str
-    value: object
+    value: object = None
+    entries: tuple["Entry", ...] = ()
+
+    def has_value(self, value: object) -> bool:
+        return value == self.value or any(entry.has_value(value) for entry in self.entries)
+
+
+class EntryOption(Option):
+    def __init__(self, text: Text, entry: Entry) -> None:
+        super().__init__(text)
+        self.entry = entry
 
 
 class ChoiceEditor(Editor):
+    BINDINGS = [Binding("escape", "leave_list", show=False)]
+
     def create_controls(self) -> Iterable[Widget]:
         yield PlainOptionList(compact=True)
 
@@ -148,26 +161,50 @@ class ChoiceEditor(Editor):
         raise NotImplementedError
 
     def on_mount(self) -> None:
-        self.show_entries(self.list_entries())
+        self.parents: list[Entry] = []
+        self.show_entries()
         self.query_one(OptionList).focus()
 
-    def show_entries(self, entries: list[Entry]) -> None:
-        self.entries = entries
-        values = [entry.value for entry in entries]
+    @property
+    def entries(self) -> Sequence[Entry]:
+        return self.parents[-1].entries if self.parents else self.list_entries()
+
+    def show_entries(self, highlighted_entry: Entry | None = None) -> None:
+        entries = self.entries
+        selected_entry = next((entry for entry in entries if entry.has_value(self.read_value())), None)
         options = self.query_one(OptionList)
         options.set_options(
-            create_text(format_option(entry.label, entry.value == self.read_value(), self.menu.glyphs))
+            EntryOption(
+                create_text(format_option(self.describe_entry(entry), entry is selected_entry, self.menu.glyphs)), entry
+            )
             for entry in entries
         )
-        options.highlighted = values.index(self.read_value()) if self.read_value() in values else 0
+        highlighted_entry = highlighted_entry or selected_entry
+        options.highlighted = entries.index(highlighted_entry) if highlighted_entry else 0
+
+    def describe_entry(self, entry: Entry) -> str:
+        return f"{entry.label} {self.menu.glyphs.pointer}" if entry.entries else entry.label
+
+    def action_leave_list(self) -> None:
+        if self.parents:
+            self.show_entries(self.parents.pop())
+        else:
+            self.close()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         event.stop()
-        self.query_one("#details", Static).update(create_text(self.entries[event.option_index].explanation))
+        self.query_one("#details", Static).update(create_text(event.option.entry.explanation))
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.replace_value(self.entries[event.option_index].value)
+        entry = event.option.entry
+        if entry not in self.entries:
+            return
+        if entry.entries:
+            self.parents.append(entry)
+            self.show_entries()
+            return
+        self.replace_value(entry.value)
         self.close()
 
 
@@ -612,7 +649,12 @@ class HostNameEditor(FormEditor):
 
 class KernelEditor(ChoiceEditor):
     def list_entries(self) -> list[Entry]:
-        return [Entry(kernel.name, kernel.explanation, kernel) for kernel in rules.KERNELS]
+        entries = {kernel: Entry(kernel.name, kernel.explanation, kernel) for kernel in rules.KERNELS}
+        cachyos_entries = tuple(entry for kernel, entry in entries.items() if kernel.is_from_cachyos)
+        return [
+            *(entry for kernel, entry in entries.items() if not kernel.is_from_cachyos),
+            Entry("CachyOS kernels", rules.CACHYOS_EXPLANATION, entries=cachyos_entries),
+        ]
 
     def read_value(self) -> rules.Kernel:
         return self.answers.kernel

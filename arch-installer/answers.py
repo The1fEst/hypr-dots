@@ -31,6 +31,10 @@ class Kernel:
     explanation: str
     can_hibernate: bool = True
 
+    @property
+    def is_from_cachyos(self) -> bool:
+        return self.name.startswith("linux-cachyos")
+
 
 KERNELS = (
     Kernel("linux", "The current kernel of Arch Linux, for every computer."),
@@ -49,6 +53,12 @@ KERNELS = (
         "with its settings. An NVIDIA driver is built on this computer, at each update too.",
         can_hibernate=False,
     ),
+    Kernel("linux-cachyos", "The current kernel with the patches of CachyOS and the best optimized build of them."),
+    Kernel("linux-cachyos-lts", "The long-term kernel with the patches of CachyOS. It changes little between updates."),
+)
+CACHYOS_EXPLANATION = (
+    "Kernels tuned for speed on a desktop and in games. They add the repositories of CachyOS to the system, which "
+    "then also installs many other programs from there, built for this CPU. The driver for NVIDIA comes ready built."
 )
 
 

@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -62,6 +63,7 @@ class AnswersTest(unittest.TestCase):
         ("is_password", "top secret ü"),
         ("is_video_driver_list", "amd nvidia"),
         ("is_kernel", "linux-lts"),
+        ("is_kernel", "linux-cachyos-lts"),
     ]
     REJECTED_VALUES = [
         ("is_user_name", "greeter"),
@@ -204,6 +206,8 @@ class KernelTest(unittest.TestCase):
             ("linux-lts", {"nvidia-open-lts"}),
             ("linux-zen", {"nvidia-open-dkms", "linux-zen-headers"}),
             ("linux-hardened", {"nvidia-open-dkms", "linux-hardened-headers"}),
+            ("linux-cachyos", {"linux-cachyos-nvidia-open"}),
+            ("linux-cachyos-lts", {"linux-cachyos-lts-nvidia-open"}),
         ):
             with self.subTest(kernel=kernel):
                 packages = run_bash("KERNEL=$1 VIDEO_DRIVERS=nvidia; list_packages", kernel).stdout.split()
@@ -231,6 +235,109 @@ configure_boot_image
                     'default_uki="/efi/EFI/Linux/arch-linux-zen.efi"',
                 ],
             )
+
+
+class CachyosTest(unittest.TestCase):
+    PACMAN_CONFIG = """[options]
+HoldPkg     = pacman glibc
+Architecture = auto
+SigLevel    = Never
+
+#[testing]
+[core]
+Include = {directory}/mirrorlist
+
+[extra]
+Include = {directory}/mirrorlist
+"""
+
+    def test_cpu_level(self) -> None:
+        amd = "vendor_id\t: AuthenticAMD\nflags\t\t: fpu avx512_bf16 gfni"
+        levels = "  x86-64-v4 (supported, searched)\n  x86-64-v3 (supported, searched)"
+        for text, level in (
+            (f"{levels}\n{amd}", "znver4"),
+            (f"{levels}\n{amd.replace('avx512_bf16 ', '')}", "v4"),
+            (f"{levels}\n{amd.replace('AuthenticAMD', 'GenuineIntel')}", "v4"),
+            (f"  x86-64-v4\n  x86-64-v3 (supported, searched)\n{amd}", "v3"),
+            (f"  x86-64-v4\n  x86-64-v3\n{amd}", ""),
+        ):
+            with self.subTest(level=level, text=text):
+                result = run_bash('detect_cpu_level <<<"$1"', text)
+                self.assertEqual(result.stdout, f"{level}\n", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pacman-conf"), "needs pacman")
+    def test_pacman_reads_the_repositories(self) -> None:
+        script = """
+write_cachyos_mirror_lists "$2"
+add_cachyos_repositories "$1" "$3"
+sed -i "s|/etc/pacman.d|$2|" "$1"
+pacman-conf --config "$1" Architecture | xargs
+pacman-conf --config "$1" --repo-list | xargs
+for repository in $(pacman-conf --config "$1" --repo-list | grep cachyos); do
+  pacman-conf --config "$1" --repo "$repository" Server | head -n 1
+  pacman-conf --config "$1" --repo "$repository" SigLevel | xargs
+done
+"""
+        server = "https://cdn77.cachyos.org/repo"
+        signatures = "PackageRequired PackageTrustedOnly DatabaseOptional DatabaseTrustedOnly"
+        for level, architecture, architectures in (
+            ("", "x86_64", "x86_64"),
+            ("v3", "x86_64_v3", "x86_64 x86_64_v3"),
+            ("v4", "x86_64_v4", "x86_64 x86_64_v3 x86_64_v4"),
+            ("znver4", "x86_64_v4", "x86_64 x86_64_v3 x86_64_v4"),
+        ):
+            with self.subTest(level=level), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "pacman.conf"
+                config.write_text(self.PACMAN_CONFIG.format(directory=directory))
+                Path(directory, "mirrorlist").write_text("Server = https://example.org/$repo\n")
+                result = run_bash(script, str(config), directory, level)
+                names = [f"cachyos{part}-{level}" for part in ("", "-core", "-extra") if level]
+                expected_lines = [architectures, " ".join([*names, "cachyos", "core", "extra"])]
+                for name in names:
+                    expected_lines += [f"{server}/{architecture}/{name}", signatures]
+                expected_lines += [f"{server}/x86_64/cachyos", signatures]
+                self.assertEqual(result.stdout.splitlines(), expected_lines, result.stderr)
+
+    def test_unexpected_pacman_config_is_refused(self) -> None:
+        with tempfile.NamedTemporaryFile("w+") as file:
+            file.write("[options]\nArchitecture = auto\n")
+            file.flush()
+            result = run_bash('add_cachyos_repositories "$1" v3', file.name)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(Path(file.name).read_text(), "[options]\nArchitecture = auto\n")
+
+    def test_failures_are_found_before_the_disk_is_touched(self) -> None:
+        script = """
+CACHYOS_DIRECTORY=$1/cachyos CACHYOS_PACMAN_CONFIG=$1/cachyos/pacman.conf KERNEL=linux-cachyos
+failing_command=$2
+claim_computer() { :; }
+check_network() { :; }
+has_usable_tpm() { :; }
+systemctl() { :; }
+write_cachyos_mirror_lists() { :; }
+add_cachyos_repositories() { :; }
+timeout() { shift; "$@"; }
+pacman-key() { echo "pacman-key $*"; [[ "$*" != *"$failing_command"* ]]; }
+pacman() { echo "pacman $*" >&2; [[ "$*" != *"$failing_command"* ]]; }
+check_computer
+echo checked
+"""
+        key = "882DCFE48E2051D48E2562ABF3B607488DB35A47"
+        for failing_command, message in (
+            ("--recv-keys", "The signing key of CachyOS could not be read"),
+            (f"--lsign-key {key}", "The signing key of CachyOS could not be trusted"),
+            ("-Sy", "The repositories of CachyOS could not be read"),
+            ("-S --print", "do not fit together"),
+        ):
+            with self.subTest(failing_command=failing_command), tempfile.TemporaryDirectory() as directory:
+                result = run_bash(script, directory, failing_command)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("checked", result.stdout)
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_bash(script, directory, "nothing")
+            self.assertEqual(result.stdout.splitlines()[-1], "checked", result.stderr)
+            self.assertIn(f"--recv-keys {key}\n", result.stdout)
 
 
 class VolumeKeyTest(unittest.TestCase):
@@ -310,6 +417,16 @@ are_boot_files_signed() {{ echo "signed image: $KERNEL_IMAGE"; }}
         self.assertNotIn(" linux ", result.stdout)
         self.assertIn("signed image: /efi/EFI/Linux/arch-linux-lts.efi", result.stdout)
         self.assertIn("/mnt/etc/mkinitcpio.d/linux-lts.preset", result.stdout)
+
+    def test_cachyos_repositories_are_added(self) -> None:
+        result = self.install_in_dry_run(KERNEL="linux-cachyos")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pacman-key --lsign-key 882DCFE48E2051D48E2562ABF3B607488DB35A47", result.stdout)
+        self.assertIn("pacstrap -C /run/install-arch/cachyos/pacman.conf -K /mnt", result.stdout)
+        self.assertIn(" cachyos-keyring ", result.stdout)
+        self.assertRegex(result.stdout, "add the CachyOS repositories for .* to /etc/pacman.conf")
+        self.assertIn("pacman-key --populate cachyos", result.stdout)
+        self.assertNotIn("achy", self.install_in_dry_run().stdout)
 
     def test_root_is_locked_without_a_password(self) -> None:
         for password, is_locked in (("", True), (self.ROOT_PASSWORD, False)):

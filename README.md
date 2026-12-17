@@ -100,9 +100,26 @@ Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as ano
 | `linux-lts` | few changes and long support | `nvidia-open-lts` |
 | `linux-zen` | a desktop that answers quickly, games | `nvidia-open-dkms`, built on the computer at each update |
 | `linux-hardened` | more protection against attacks, at some speed | `nvidia-open-dkms`, built on the computer at each update |
+| `linux-cachyos` | a desktop and games, with the patches of CachyOS | `linux-cachyos-nvidia-open` |
+| `linux-cachyos-lts` | the same patches on the long-term kernel | `linux-cachyos-lts-nvidia-open` |
 
 `linux-hardened` is built without hibernation and lets only root create user namespaces, which the sandboxes
 of Flatpak and Steam need. `kernel.unprivileged_userns_clone=1` in a file in `/etc/sysctl.d` allows them.
+
+The kernels of CachyOS come from its repositories, which the installer also adds to the new system, above
+those of Arch Linux. They replace many packages of Arch Linux, `pacman` among them, with builds for the CPU:
+
+| CPU | Repositories |
+|---|---|
+| AMD with AVX-512, Zen 4 and newer | `cachyos-znver4`, `cachyos-core-znver4`, `cachyos-extra-znver4`, `cachyos` |
+| x86-64-v4 | `cachyos-v4`, `cachyos-core-v4`, `cachyos-extra-v4`, `cachyos` |
+| x86-64-v3 | `cachyos-v3`, `cachyos-core-v3`, `cachyos-extra-v3`, `cachyos` |
+| older | `cachyos` |
+
+The packages have to be signed. The key that the installer trusts for them is
+`882DCFE48E2051D48E2562ABF3B607488DB35A47`. `Architecture` in
+`/etc/pacman.conf` names the architectures of these repositories. A disk moved to a computer with an older CPU
+does not start there.
 
 ### What the encryption protects
 
