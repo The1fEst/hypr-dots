@@ -9,6 +9,7 @@ SYSTEM_MAPPING=cryptroot
 LOG=/var/log/install-arch.log
 PID_FILE=/run/install-arch.pid
 TABLE_BACKUP=/run/install-arch-partition-table.dump
+PLATFORM_KEY=/var/lib/sbctl/keys/PK/PK.pem
 EFI_VARIABLES=/sys/firmware/efi/efivars
 NETWORK_CHECK_URL=http://ping.archlinux.org/nm-check.txt
 GIB=$((1024 * 1024 * 1024))
@@ -40,12 +41,15 @@ STEPS=(
 
 source "$INSTALLER/answers.sh"
 source "$INSTALLER/computer.sh"
+source "$INSTALLER/conversion.sh"
 
 STEP=
+STEP_INTERRUPTION=
 FREE_START_SECTOR=0
 HAS_NEW_PARTITIONS=0
 ESP_UUID=
 NEW_PARTITION_UUIDS=()
+TARGET_MAPPINGS=()
 NOTES=()
 
 fail() {
@@ -55,7 +59,11 @@ fail() {
 
 start_step() {
   STEP=$1
+  STEP_INTERRUPTION=${2:-}
   printf '\n==> %s\n' "$STEP"
+  if [[ -n $STEP_INTERRUPTION ]]; then
+    echo "$STEP_INTERRUPTION"
+  fi
 }
 
 reject() {
@@ -63,8 +71,12 @@ reject() {
   return 1
 }
 
-check_computer() {
+claim_computer() {
   echo $$ >"$PID_FILE"
+}
+
+check_computer() {
+  claim_computer
   check_network
   if [[ $USE_TPM == yes ]]; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
@@ -72,7 +84,7 @@ check_computer() {
 }
 
 release_target() {
-  local attempt mapping
+  local attempt mapping directory is_busy
   rm -f "$PID_FILE" "$TARGET$TEMPORARY_SUDO_RULE"
   if [[ -e $TARGET/swap/swapfile ]]; then
     swapoff "$TARGET/swap/swapfile" 2>/dev/null
@@ -81,18 +93,21 @@ release_target() {
     gpgconf --homedir "$TARGET/etc/pacman.d/gnupg" --kill all
   fi
   for attempt in {1..10}; do
-    if mountpoint -q "$TARGET"; then
-      umount -R "$TARGET" || sleep 1
-      continue
-    fi
-    for mapping in "$HOME_MAPPING" "$SYSTEM_MAPPING"; do
-      if [[ -e /dev/mapper/$mapping ]]; then
-        cryptsetup close "$mapping" || sleep 1
+    is_busy=0
+    for directory in "$SOURCE" "$ESP_MOUNT" "$TARGET"; do
+      if mountpoint -q "$directory"; then
+        umount -R "$directory" || is_busy=1
       fi
     done
-    if [[ ! -e /dev/mapper/$HOME_MAPPING && ! -e /dev/mapper/$SYSTEM_MAPPING ]]; then
+    for mapping in "${TARGET_MAPPINGS[@]}"; do
+      if ((!is_busy)) && [[ -e /dev/mapper/$mapping ]]; then
+        cryptsetup close "$mapping" || is_busy=1
+      fi
+    done
+    if ((!is_busy)); then
       return 0
     fi
+    sleep 1
   done
   echo "$TARGET or an encrypted volume is still in use after $attempt attempts. A restart releases it."
   return 1
@@ -131,12 +146,13 @@ finish() {
   trap '' INT TERM HUP PIPE
   set +e
   unset USER_PASSWORD DISK_PASSWORD RECOVERY_KEY
+  rm -f "$KEY_FILE"
   is_released=1
-  if [[ -n ${HOME_MAPPING:-} ]]; then
+  if ((${#TARGET_MAPPINGS[@]})); then
     release_target
     is_released=$((!$?))
   fi
-  if [[ -n $STEP && -n $ESP_UUID ]]; then
+  if [[ -n $STEP && -n $ESP_UUID && $DISK_SPACE != installed ]]; then
     delete_boot_entries
   fi
   if [[ -n $STEP ]] && ((HAS_NEW_PARTITIONS)) && { ((!is_released)) || ! delete_new_partitions; }; then
@@ -145,6 +161,9 @@ finish() {
   fi
   if [[ -n $STEP ]]; then
     printf '\n==> Failed\nThe installation failed at this step: %s\nThe log is %s.\n' "$STEP" "$LOG"
+    if [[ -n $STEP_INTERRUPTION ]]; then
+      echo "$STEP_INTERRUPTION"
+    fi
     status=$((status ? status : 1))
   else
     status=0
@@ -160,6 +179,10 @@ finish() {
 }
 
 print_outcome() {
+  if [[ $DISK_SPACE == installed ]]; then
+    print_conversion_outcome
+    return
+  fi
   echo "Arch Linux with hypr-dots is installed. Remove the installation medium and restart."
   echo
   if [[ $USE_TPM == yes ]]; then
@@ -285,6 +308,19 @@ open_with_tpm() {
   systemd-cryptsetup attach "$1" "$2" - "luks,headless=true,$3"
 }
 
+open_with_password() {
+  PIN=$USER_PASSWORD open_with_tpm "$1" "$2" tpm2-device=auto
+}
+
+enroll_tpm_with_password() {
+  PASSWORD=$2 NEWPIN=$USER_PASSWORD systemd-cryptenroll "${TPM_OPTIONS[@]}" --tpm2-with-pin=yes "$1"
+}
+
+import_recovery_token() {
+  # systemd asks for a recovery key only when a token of this type names its slot.
+  echo "{\"type\":\"systemd-recovery\",\"keyslots\":[\"$2\"]}" | cryptsetup token import --json-file=- "$1"
+}
+
 encrypt_volume() {
   local partition=$1
   local mapping=$2
@@ -295,8 +331,7 @@ encrypt_volume() {
     cryptsetup luksFormat --batch-mode --type luks2 --pbkdf argon2id --key-slot 0 --key-file=- "$partition"
 
   add_key "$partition" "$temporary_key" "$RECOVERY_KEY" 1
-  # systemd asks for a recovery key only when a token of this type names its slot.
-  echo '{"type":"systemd-recovery","keyslots":["1"]}' | cryptsetup token import --json-file=- "$partition"
+  import_recovery_token "$partition" 1
   require_key "$partition" "$RECOVERY_KEY" "The recovery key"
 
   case $opener in
@@ -310,9 +345,8 @@ encrypt_volume() {
       open_with_tpm "$mapping" "$partition" "$SYSTEM_OPTIONS"
       ;;
     tpm-and-password)
-      PASSWORD=$temporary_key NEWPIN=$USER_PASSWORD systemd-cryptenroll "${TPM_OPTIONS[@]}" \
-        --tpm2-with-pin=yes "$partition"
-      PIN=$USER_PASSWORD open_with_tpm "$mapping" "$partition" tpm2-device=auto
+      enroll_tpm_with_password "$partition" "$temporary_key"
+      open_with_password "$mapping" "$partition"
       ;;
     password)
       add_key "$partition" "$temporary_key" "$DISK_PASSWORD" 2
@@ -336,7 +370,14 @@ encrypt_volumes() {
   encrypt_volume "$HOME_PARTITION" "$HOME_MAPPING" tpm-and-password
 }
 
-create_file_systems() {
+mount_subvolumes() {
+  local entry
+  for entry in "$@"; do
+    mount --mkdir -o "$MOUNT_OPTIONS,subvol=/${entry%%:*}" "/dev/mapper/$SYSTEM_MAPPING" "$TARGET${entry#*:}"
+  done
+}
+
+create_system_volume() {
   local entry
   local device=/dev/mapper/$SYSTEM_MAPPING
   SUBVOLUMES=(@:/ @log:/var/log @pkg:/var/cache/pacman/pkg)
@@ -346,31 +387,45 @@ create_file_systems() {
   if [[ $USE_TPM == no ]]; then
     SUBVOLUMES+=(@home:/home)
   fi
-  mkfs.fat -F 32 -n ESP "$ESP_PARTITION"
   mkfs.btrfs --force "$device"
   mount "$device" "$TARGET"
   for entry in "${SUBVOLUMES[@]}"; do
     btrfs subvolume create "$TARGET/${entry%%:*}"
   done
   umount "$TARGET"
-  for entry in "${SUBVOLUMES[@]}"; do
-    mount --mkdir -o "$MOUNT_OPTIONS,subvol=/${entry%%:*}" "$device" "$TARGET${entry#*:}"
-  done
+  mount_subvolumes "${SUBVOLUMES[@]}"
+  if ((SWAP_GIB)); then
+    btrfs filesystem mkswapfile --size "${SWAP_GIB}g" "$TARGET/swap/swapfile"
+  fi
+}
+
+create_file_systems() {
+  mkfs.fat -F 32 -n ESP "$ESP_PARTITION"
+  create_system_volume
   mount --mkdir -o umask=0077 "$ESP_PARTITION" "$TARGET/efi"
   if [[ $USE_TPM == yes ]]; then
     mkfs.btrfs --force "/dev/mapper/$HOME_MAPPING"
     mount --mkdir -o "$HOME_MOUNT_OPTIONS" "/dev/mapper/$HOME_MAPPING" "$HOME_DIRECTORY"
   fi
   if ((SWAP_GIB)); then
-    btrfs filesystem mkswapfile --size "${SWAP_GIB}g" "$TARGET/swap/swapfile"
     swapon "$TARGET/swap/swapfile"
   fi
+}
+
+format_root_options() {
+  local volume_uuid options
+  volume_uuid=$(cryptsetup luksUUID "$SYSTEM_PARTITION") || return
+  options="rd.luks.name=$volume_uuid=$SYSTEM_MAPPING"
+  if [[ $USE_TPM == yes ]]; then
+    options+=" rd.luks.options=$volume_uuid=$SYSTEM_OPTIONS"
+  fi
+  echo "$options root=/dev/mapper/$SYSTEM_MAPPING rootflags=subvol=/@ rw"
 }
 
 configure_boot_image() {
   local hooks="base systemd keyboard autodetect microcode modconf kms sd-vconsole block sd-encrypt filesystems"
   local modules=
-  local volume_uuid options
+  local root_options
   if [[ " $VIDEO_DRIVERS " == *" nvidia "* ]]; then
     modules="nvidia nvidia_modeset nvidia_uvm nvidia_drm"
   fi
@@ -389,12 +444,8 @@ KEYMAP=$KEYMAP
 XKBLAYOUT=$KEYBOARD_LAYOUTS
 XKBVARIANT=$KEYBOARD_VARIANTS
 CONSOLE
-  volume_uuid=$(cryptsetup luksUUID "$SYSTEM_PARTITION")
-  options="rd.luks.name=$volume_uuid=$SYSTEM_MAPPING"
-  if [[ $USE_TPM == yes ]]; then
-    options+=" rd.luks.options=$volume_uuid=$SYSTEM_OPTIONS"
-  fi
-  echo "$options root=/dev/mapper/$SYSTEM_MAPPING rootflags=subvol=/@ rw quiet" >"$TARGET/etc/kernel/cmdline"
+  root_options=$(format_root_options)
+  echo "$root_options quiet" >"$TARGET/etc/kernel/cmdline"
 }
 
 install_base() {
@@ -443,12 +494,13 @@ run_as_user() {
 }
 
 write_fstab() {
-  local entry file_system_uuid
-  file_system_uuid=$(blkid -s UUID -o value "/dev/mapper/$SYSTEM_MAPPING")
+  local entry file_system_uuid esp_file_system_uuid
+  file_system_uuid=$(blkid -s UUID -o value "/dev/mapper/$SYSTEM_MAPPING") || return
+  esp_file_system_uuid=$(blkid -s UUID -o value "$ESP_PARTITION") || return
   for entry in "${SUBVOLUMES[@]}"; do
     echo "UUID=$file_system_uuid ${entry#*:} btrfs $MOUNT_OPTIONS,subvol=/${entry%%:*} 0 0"
   done
-  echo "UUID=$(blkid -s UUID -o value "$ESP_PARTITION") /efi vfat umask=0077 0 2"
+  echo "UUID=$esp_file_system_uuid /efi vfat umask=0077 0 2"
   if [[ $USE_TPM == yes ]]; then
     echo "/dev/mapper/$HOME_MAPPING /home/$USER_NAME btrfs noauto,$HOME_MOUNT_OPTIONS 0 0"
   fi
@@ -528,7 +580,9 @@ add_home_to_pam() {
   count=$(grep -c pam_proscenio_home.so <<<"$edited_text") || true
   [[ $count == "$expected_count" ]] ||
     fail "${file#"$TARGET"} does not have the lines to put pam_proscenio_home.so next to."
-  echo "$edited_text" >"$file"
+  echo "$edited_text" >"$file.partial"
+  chmod --reference="$file" "$file.partial"
+  mv "$file.partial" "$file"
 }
 
 configure_login() {
@@ -563,7 +617,10 @@ install_boot_loader() {
   fi
   run_in_target mkinitcpio -P
   require_file "$KERNEL_IMAGE"
-  bootctl install --root="$TARGET" --esp-path=/efi --variables=yes
+  if ! bootctl install --root="$TARGET" --esp-path=/efi --variables=yes; then
+    [[ $DISK_SPACE == installed ]] || fail "The boot loader could not be installed."
+    bootctl install --root="$TARGET" --esp-path=/efi --variables=no
+  fi
   for file in "${BOOT_LOADER_COPIES[@]}"; do
     require_file "$file"
   done
@@ -599,6 +656,19 @@ UNIT
   run_in_target systemctl enable "$name"
 }
 
+has_enrolled_keys() {
+  local variable
+  for variable in "$EFI_VARIABLES"/PK-*; do
+    if [[ -e $variable && -e $TARGET$PLATFORM_KEY ]] && python3 -c 'import ssl, sys
+from pathlib import Path
+certificate = ssl.PEM_cert_to_DER_cert(Path(sys.argv[1]).read_text())
+sys.exit(certificate not in Path(sys.argv[2]).read_bytes())' "$TARGET$PLATFORM_KEY" "$variable"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 configure_secure_boot() {
   if [[ $SECURE_BOOT == no ]]; then
     echo "Secure Boot is not set up."
@@ -610,6 +680,11 @@ configure_secure_boot() {
   fi
   if [[ $USE_TPM == yes ]]; then
     bind_system_to_secure_boot
+  fi
+  if has_enrolled_keys; then
+    NOTES+=("Secure Boot: the keys are enrolled. If sudo sbctl status says it is off after the restart,
+turn it on in the firmware.")
+    return
   fi
   if is_in_setup_mode; then
     chattr -i "$EFI_VARIABLES"/{PK,KEK,db}-* 2>/dev/null || true
@@ -640,13 +715,15 @@ add_wifi_note() {
 }
 
 install_system() {
-  local answers_file=$1
+  local answers_file=$1 interruption
   local entry
   exec {ORIGINAL_STDOUT}>&1 {ORIGINAL_STDERR}>&2
   (umask 0077 && : >"$LOG")
   exec > >(trap '' HUP TERM && exec tee -i "$LOG") 2>&1
   LOG_WRITER_PID=$!
   trap finish EXIT
+  # Programs such as btrfs end normally after an interrupt, and the next step would then begin.
+  trap 'exit 130' INT
   trap '' HUP
 
   start_step "Reading the answers"
@@ -654,11 +731,17 @@ install_system() {
   exec </dev/null
   check_answers
   for entry in "${STEPS[@]}"; do
-    start_step "${entry%:*}"
+    interruption=
+    if [[ $DISK_SPACE == installed ]]; then
+      interruption=${STEP_INTERRUPTIONS[${entry##*:}]}
+    fi
+    start_step "${entry%:*}" "$interruption"
     "${entry##*:}"
   done
   STEP=
-  add_wifi_note
+  if [[ $DISK_SPACE != installed ]]; then
+    add_wifi_note
+  fi
   install -m 600 "$LOG" "$TARGET/var/log/install-arch.log" || true
 }
 
@@ -672,7 +755,10 @@ main() {
         print_help
         return
         ;;
-      --describe | --check-network | --list-steps) action=${1#--} ;;
+      --describe | --check-network | --list-steps | --list-conversion-steps | --list-resumption-steps | \
+        --list-stranded-steps)
+        action=${1#--}
+        ;;
       --dry-run) is_dry_run=1 ;;
       --answers)
         (($# > 1)) || fail "$1 needs a file."
@@ -684,8 +770,16 @@ main() {
     shift
   done
 
-  if [[ $action == list-steps ]]; then
-    printf '%s\n' "${STEPS[@]%:*}"
+  case $action in
+    list-steps) printf '%s\n' "${STEPS[@]%:*}" ;;
+    list-conversion-steps) list_interruptions "${CONVERSION_STEPS[@]}" ;;
+    list-stranded-steps)
+      set_stranded_interruptions
+      list_interruptions "${CONVERSION_STEPS[@]}"
+      ;;
+    list-resumption-steps) list_interruptions "${RESUMPTION_STEPS[@]}" ;;
+  esac
+  if [[ $action == list-* ]]; then
     return
   fi
   if ((is_dry_run)); then

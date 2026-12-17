@@ -27,8 +27,8 @@ print_help() {
 usage: bash install-arch.sh [--dry-run] [--ascii]
        bash install-arch.sh --answers FILE [--dry-run]
 
-Installs Arch Linux with hypr-dots from the Arch Linux ISO. Without --answers a menu asks for
-everything first.
+Installs Arch Linux with hypr-dots from the Arch Linux ISO, or encrypts an installed one in place.
+Without --answers a menu asks for everything first.
 
   --dry-run       shows the whole menu on any Arch Linux computer and then the commands that the
                   installation would run, without running them
@@ -38,7 +38,8 @@ everything first.
 The answers file has one NAME=value per line. The value is taken as it is, without quotes:
 
   DISK                a disk such as vda
-  DISK_SPACE          whole, which erases the disk, or free for its largest free space [whole]
+  DISK_SPACE          whole, which erases the disk, free for its largest free space, or installed,
+                      which encrypts the Arch Linux on it in place and keeps its files [whole]
   USE_TPM             yes: a system and a home partition, opened by the TPM 2 and the password
                       no: one partition, opened by DISK_PASSWORD at every start
   SYSTEM_GIB          the size of the system partition, with USE_TPM=yes only
@@ -56,6 +57,10 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
   HOST_NAME           [arch]
   VIDEO_DRIVERS       one or more of amd intel nvidia nouveau virtual [detected]
   SECURE_BOOT         yes or no [no]
+
+With DISK_SPACE=installed only DISK, SYSTEM_GIB, SWAP_GIB, USER_PASSWORD, SECURE_BOOT and
+RECOVERY_KEY count, and USER_PASSWORD is the present password of the user. The same file goes on with
+an interrupted conversion, which needs its RECOVERY_KEY and keeps its first SECURE_BOOT.
 
 HYPR_DOTS_URL and HYPR_DOTS_BRANCH in the environment name another source of hypr-dots.
 HELP
@@ -117,7 +122,7 @@ is_yes_or_no() {
 }
 
 is_disk_space() {
-  [[ $1 == whole || $1 == free ]] || reject "Use whole or free."
+  [[ $1 == whole || $1 == free || $1 == installed ]] || reject "Use whole, free or installed."
 }
 
 is_disk_name() {
@@ -179,6 +184,10 @@ require_space() {
 
 check_answers() {
   local space_gib
+  if [[ $DISK_SPACE == installed ]]; then
+    check_conversion_answers
+    return
+  fi
   mapfile -t DISKS < <(find_disks)
   ((${#DISKS[@]})) ||
     fail "No unused disk has $((MIN_SYSTEM_GIB + ESP_GIB)) GiB or more. LVM and RAID keep a disk in use until it is" \
@@ -206,6 +215,7 @@ check_answers() {
   [[ ! -e /dev/mapper/home-$USER_NAME ]] || fail "/dev/mapper/home-$USER_NAME is in use. Close it, or restart the ISO."
   HOME_MAPPING=home-$USER_NAME
   HOME_DIRECTORY=$TARGET/home/$USER_NAME
+  TARGET_MAPPINGS=("$HOME_MAPPING" "$SYSTEM_MAPPING")
   SECTOR_SIZE=$(read_sector_size "$DISK")
   SPACE_BYTES=$(read_disk_bytes "$DISK")
   if [[ $DISK_SPACE == free ]]; then

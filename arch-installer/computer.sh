@@ -199,5 +199,6 @@ describe_computer() {
   while read -r name; do
     read -r _ free_bytes < <(measure_free_space "/dev/$name")
     printf 'disk\t%s\t%s\n' "$name" "$free_bytes"
+    describe_installed_system "$name"
   done < <(find_disks)
 }

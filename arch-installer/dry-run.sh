@@ -1,12 +1,18 @@
 SCRATCH=
 TARGET=/nonexistent
 LOG=/dev/null
+SYSTEM_ROOT=/
+COPIED_SYSTEM_FILES=(
+  etc/fstab etc/kernel/cmdline etc/mkinitcpio.conf etc/mkinitcpio.conf.d etc/mkinitcpio.d etc/pam.d/greetd
+  etc/pam.d/login etc/pam.d/passwd etc/passwd
+)
 
 print_command() {
   local argument
   local line=
   for argument in "$@"; do
     argument=${argument//"$TARGET"//mnt}
+    argument=${argument//"$SCRATCH"//run/install-arch}
     case $argument in
       /dev/fd/*) argument=KEY ;;
       *[!A-Za-z0-9_./:=,@+-]*) printf -v argument %q "$argument" ;;
@@ -26,10 +32,28 @@ print_command_with_secret() {
   cat >/dev/null
 }
 
-for name in bootctl btrfs chattr efibootmgr mkfs.btrfs mkfs.fat mount pacman pacstrap swapon systemctl \
-  systemd-cryptenroll systemd-cryptsetup udevadm umount; do
+for name in blkdiscard bootctl btrfs chattr dd efibootmgr mkfs.btrfs mkfs.fat mount pacman pacstrap swapon \
+  sync sysctl systemctl systemd-cryptenroll systemd-cryptsetup udevadm umount; do
   eval "$name() { print_command $name \"\$@\"; }"
 done
+
+mv() {
+  if [[ -e ${*: -2:1} ]]; then
+    command mv "$@"
+  else
+    print_command mv "$@"
+  fi
+}
+
+rm() {
+  local path
+  for path in "$@"; do
+    case $path in
+      "$SOURCE"/* | "$ESP_MOUNT"/*) print_command rm "$path" ;;
+    esac
+  done
+  command rm "$@"
+}
 
 sfdisk() {
   if [[ $1 == --dump ]]; then
@@ -114,9 +138,151 @@ read_partition_table() {
 check_computer() {
   SCRATCH=$(mktemp -d)
   TARGET=$SCRATCH/target
-  HOME_DIRECTORY=$TARGET/home/$USER_NAME
+  HOME_DIRECTORY=$TARGET/home/${USER_NAME:-}
   TABLE_BACKUP=$SCRATCH/partition-table.dump
   mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system} "$TARGET/var/log"
+}
+
+find_disk_layout() {
+  local type uuid start size number
+  local partitions=()
+  local sector_size
+  sector_size=$(read_sector_size "$1")
+  [[ $(findmnt -nvo SOURCE /) == "$1"* ]] ||
+    reject "A dry run only shows the conversion of the system that is running." >&2 || return
+  while read -r type uuid start size number; do
+    if [[ $type == part ]]; then
+      partitions+=("$uuid $number $((size / sector_size)) $((start * 512 / sector_size))")
+    fi
+  done < <(lsblk -bnro TYPE,PARTUUID,START,SIZE,PARTN "$1")
+  ((${#partitions[@]} == 2)) || reject "The disk has ${#partitions[@]} partitions instead of two." >&2 || return
+  read -r uuid _ <<<"${partitions[0]}"
+  read -r type number size start <<<"${partitions[1]}"
+  echo "untouched $uuid $type $number $size - 0 $start $size"
+}
+
+inspect_installed_system() {
+  local used_bytes system_bytes
+  local swap_bytes=0
+  local has_sbctl=false
+  if [[ -e /swap/swapfile ]]; then
+    swap_bytes=$(stat --format=%s /swap/swapfile)
+  fi
+  used_bytes=$(($(df --output=used --block-size=1 / | tail -n 1) - swap_bytes))
+  system_bytes=$({ du -sxc --block-size=1 /usr /var /etc /opt 2>/dev/null || true; } | awk 'END { print $1 }')
+  if [[ -e /usr/bin/sbctl ]]; then
+    has_sbctl=true
+  fi
+  printf '{"user_name": "%s", "space_bytes": %s, "used_bytes": %s, "system_bytes": %s, ' \
+    "$(id -un)" "$((SPACE_SECTORS * SECTOR_SIZE))" "$used_bytes" "$system_bytes"
+  printf '"swap_gib": %s, "has_sbctl": %s}\n' "$((swap_bytes / GIB))" "$has_sbctl"
+}
+
+list_own_sources() {
+  findmnt --tab-file "$SOURCE/@/etc/fstab" --noheadings --raw --output SOURCE --target / || true
+  findmnt --tab-file "$SOURCE/@/etc/fstab" --noheadings --raw --output SOURCE --target /boot || true
+  findmnt --tab-file "$SOURCE/@/etc/fstab" --noheadings --raw --output SOURCE --target /var/log || true
+}
+
+check_user_password() { :; }
+require_home_sectors() { :; }
+require_image_options() { :; }
+
+remove_old_kernel() {
+  echo "  remove the kernel files from /mnt/efi that are in /mnt/boot" >&2
+}
+
+require_home_owner() { :; }
+
+read_superblock_field() {
+  echo 1
+}
+
+read_file_system_bytes() {
+  echo "$wanted_bytes"
+}
+
+require_copying_layout() {
+  PHASE=copying
+  SYSTEM_NUMBER=3
+  SYSTEM_PARTITION=/dev/disk/by-partuuid/$SYSTEM_UUID
+}
+
+is_home_head_stale() {
+  return 1
+}
+
+claim_computer() {
+  local file
+  check_computer
+  SOURCE=$SCRATCH/source
+  ESP_MOUNT=$SCRATCH/esp
+  WORK_DIRECTORY=$SCRATCH
+  KEY_FILE=$SCRATCH/key
+  mkdir -p "$SOURCE"/@{,home,log,pkg} "$ESP_MOUNT/EFI/Linux" "$TARGET$STATE_DIRECTORY"
+  echo "$HOME_UUID" >"$ESP_MOUNT/EFI/Linux/old.efi"
+  for file in "${COPIED_SYSTEM_FILES[@]}"; do
+    if [[ -e $SYSTEM_ROOT/$file ]]; then
+      (cd "$SYSTEM_ROOT" && cp -r --parents "$file" "$SOURCE/@/" && cp -r --parents "$file" "$TARGET/")
+    fi
+  done
+  sed 's/:.*/:$y$dry-run::::::/' "$TARGET/etc/passwd" >"$TARGET/etc/shadow"
+}
+
+copy_files() {
+  print_command cp --archive --no-target-directory "$@"
+}
+
+find_copy_differences() {
+  print_command rsync --checksum --dry-run "$@"
+}
+
+copy_old_kernel() {
+  echo "  copy the kernel from the EFI system partition to /mnt/boot" >&2
+  mkdir -p "$TARGET/boot"
+}
+
+require_esp_space() { :; }
+
+fill_home_subvolume() {
+  echo "  move the files of /home/$USER_NAME to the root of $HOME_SUBVOLUME and link the moved disks" >&2
+}
+
+compare_homes() {
+  echo "  check: $HOME_SUBVOLUME has everything that the old home has" >&2
+}
+
+save_home_head() {
+  mkdir -p "$(dirname "$TARGET$HEAD_IMAGE")"
+  echo "  save the first $HEAD_MIB MiB of $HOME_PARTITION to $HEAD_IMAGE" >&2
+  : >"$TARGET$HEAD_IMAGE"
+}
+
+set_phase() {
+  print_command sfdisk --no-tell-kernel --part-label "$DISK" "$SYSTEM_NUMBER" "System ($1)"
+  PHASE=$1
+}
+
+read_home_metadata() {
+  echo '{"keyslots": {"0": {}}, "tokens": {}}'
+}
+
+read_encryption_state() {
+  if [[ -e $TARGET$HEAD_IMAGE ]]; then
+    echo none
+  else
+    echo done
+  fi
+}
+
+print_rewritten_files() {
+  local file
+  for file in etc/fstab etc/kernel/cmdline etc/mkinitcpio.conf.d/zz-install-arch.conf "$PRESET"; do
+    if [[ -f $TARGET/$file ]]; then
+      printf '\n  /mnt/%s\n' "$file"
+      sed 's/^/      /' "$TARGET/$file"
+    fi
+  done
 }
 
 release_target() {
@@ -125,6 +291,9 @@ release_target() {
   fi
   printf '\n==> Files the installer writes\n'
   find "$TARGET" -type f -printf '  /mnt/%P\n' | sort
+  if [[ $DISK_SPACE == installed ]]; then
+    print_rewritten_files
+  fi
   rm -r "$SCRATCH"
 }
 

@@ -1,4 +1,5 @@
 import json
+MIB = 1024**2
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ GIB = 1024**3
 ESP_GIB = 1
 MIN_SYSTEM_GIB = 30
 MIN_HOME_GIB = 10
+SYSTEM_RESERVE_GIB = 5
+MIN_SHRINK_RESERVE_GIB = 5
 DEFAULT_SYSTEM_GIB = 100
 RECOVERY_LETTERS = "cbdefghijklnrtuv"
 MAX_LAYOUT_COUNT = 4
@@ -26,6 +29,37 @@ class Partition:
     name: str
     size_bytes: int
     content: str
+
+
+@dataclass(frozen=True)
+class InstalledSystem:
+    reason: str = ""
+    is_started: bool = False
+    user_name: str = ""
+    password_hash: str = ""
+    space_bytes: int = 0
+    used_bytes: int = 0
+    system_bytes: int = 0
+    swap_gib: int = 0
+    has_sbctl: bool = False
+    has_enrolled_keys: bool = False
+    can_start: bool = True
+
+    def find_system_minimum(self, swap_gib: int) -> int:
+        return self.system_bytes // GIB + 1 + SYSTEM_RESERVE_GIB + swap_gib
+
+    def find_system_maximum(self) -> int:
+        # btrfs needs unused space to move the files out of the part that is cut off.
+        reserve_bytes = max(MIN_SHRINK_RESERVE_GIB * GIB, self.space_bytes // 32)
+        return (self.space_bytes - self.used_bytes - reserve_bytes) // GIB
+
+    def find_system_range(self, swap_gib: int) -> range:
+        return range(self.find_system_minimum(swap_gib), self.find_system_maximum() + 1)
+
+    def choose_default_sizes(self) -> tuple[int, int]:
+        swap_gib = min(self.swap_gib, self.find_system_maximum() - self.find_system_minimum(0))
+        wanted_gib = self.find_system_minimum(swap_gib) + SYSTEM_RESERVE_GIB
+        return min(-(-wanted_gib // 10) * 10, self.find_system_maximum()), swap_gib
 
 
 @dataclass(frozen=True)
