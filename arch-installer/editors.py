@@ -131,6 +131,7 @@ class Entry:
     explanation: str
     value: object = None
     entries: tuple["Entry", ...] = ()
+    refusal: str = ""
 
     def has_value(self, value: object) -> bool:
         return value == self.value or any(entry.has_value(value) for entry in self.entries)
@@ -193,12 +194,14 @@ class ChoiceEditor(Editor):
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         event.stop()
-        self.query_one("#details", Static).update(create_text(event.option.entry.explanation))
+        entry = event.option.entry
+        details = create_text(f"{entry.refusal}\n\n" if entry.refusal else "", "bold red")
+        self.query_one("#details", Static).update(details.append(entry.explanation, "not bold default"))
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
         entry = event.option.entry
-        if entry not in self.entries:
+        if entry.refusal or entry not in self.entries:
             return
         if entry.entries:
             self.parents.append(entry)
@@ -649,12 +652,20 @@ class HostNameEditor(FormEditor):
 
 class KernelEditor(ChoiceEditor):
     def list_entries(self) -> list[Entry]:
-        entries = {kernel: Entry(kernel.name, kernel.explanation, kernel) for kernel in rules.KERNELS}
+        entries = {
+            kernel: Entry(kernel.name, kernel.explanation, kernel, refusal=self.find_refusal(kernel))
+            for kernel in rules.KERNELS
+        }
         cachyos_entries = tuple(entry for kernel, entry in entries.items() if kernel.is_from_cachyos)
         return [
             *(entry for kernel, entry in entries.items() if not kernel.is_from_cachyos),
             Entry("CachyOS kernels", rules.CACHYOS_EXPLANATION, entries=cachyos_entries),
         ]
+
+    def find_refusal(self, kernel: rules.Kernel) -> str:
+        if kernel.is_for_anti_cheat and not self.menu.computer.has_tpm:
+            return "It cannot be chosen, this computer has no TPM 2 that works."
+        return ""
 
     def read_value(self) -> rules.Kernel:
         return self.answers.kernel
@@ -667,7 +678,7 @@ class SecureBootEditor(ChoiceEditor):
     def list_entries(self) -> list[Entry]:
         explanation = self.menu.explain_secure_boot()
         entries = [Entry("yes, with keys of this computer", explanation, True), Entry("no", explanation, False)]
-        if self.menu.has_enrolled_keys:
+        if self.menu.has_enrolled_keys or self.menu.needs_secure_boot:
             return entries[:1]
         return entries if self.menu.has_secure_boot_tools else entries[1:]
 
@@ -675,4 +686,5 @@ class SecureBootEditor(ChoiceEditor):
         return self.answers.has_secure_boot
 
     def replace_value(self, value: bool) -> None:
-        self.answers.wants_secure_boot = value
+        if not self.menu.needs_secure_boot:
+            self.answers.wants_secure_boot = value

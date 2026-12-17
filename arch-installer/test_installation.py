@@ -64,6 +64,7 @@ class AnswersTest(unittest.TestCase):
         ("is_video_driver_list", "amd nvidia"),
         ("is_kernel", "linux-lts"),
         ("is_kernel", "linux-cachyos-lts"),
+        ("is_kernel", "linux-cachyos-eac"),
     ]
     REJECTED_VALUES = [
         ("is_user_name", "greeter"),
@@ -208,6 +209,7 @@ class KernelTest(unittest.TestCase):
             ("linux-hardened", {"nvidia-open-dkms", "linux-hardened-headers"}),
             ("linux-cachyos", {"linux-cachyos-nvidia-open"}),
             ("linux-cachyos-lts", {"linux-cachyos-lts-nvidia-open"}),
+            ("linux-cachyos-eac", {"linux-cachyos-eac-nvidia-open"}),
         ):
             with self.subTest(kernel=kernel):
                 packages = run_bash("KERNEL=$1 VIDEO_DRIVERS=nvidia; list_packages", kernel).stdout.split()
@@ -340,6 +342,99 @@ echo checked
             self.assertIn(f"--recv-keys {key}\n", result.stdout)
 
 
+class EasyAntiCheatTest(unittest.TestCase):
+    def test_needs_secure_boot(self) -> None:
+        for secure_boot, status in (("yes", 0), ("no", 1)):
+            with self.subTest(secure_boot=secure_boot):
+                result = run_bash("KERNEL=linux-cachyos-eac SECURE_BOOT=$1; choose_eac_boot_files", secure_boot)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual("needs SECURE_BOOT=yes" in result.stderr, status == 1)
+
+    def test_tpm_is_required_and_iommu_is_not(self) -> None:
+        script = """
+KERNEL=linux-cachyos-eac USE_TPM=no ACPI_TABLES=$1
+claim_computer() { :; }
+check_network() { :; }
+check_cachyos_packages() { echo checked; }
+has_usable_tpm() { [[ $has_tpm == yes ]]; }
+has_tpm=$2
+check_computer
+echo "${#NOTES[@]} notes"
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_bash(script, directory, "no")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("needs a TPM 2", result.stderr)
+            self.assertNotIn("checked", result.stdout)
+            result = run_bash(script, directory, "yes")
+            self.assertEqual(result.stdout.splitlines(), ["checked", "1 notes"], result.stderr)
+            for table in ("DMAR", "IVRS"):
+                path = Path(directory, table)
+                path.touch()
+                self.assertIn("0 notes", run_bash(script, directory, "yes").stdout)
+                path.unlink()
+
+    def test_kernel_and_initramfs_are_separate_files(self) -> None:
+        script = """
+TARGET=$1 KERNEL=linux-cachyos-eac SECURE_BOOT=yes
+format_root_options() { echo root=ROOT; }
+choose_eac_boot_files
+configure_boot_image
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_bash(script, directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            preset = Path(directory, "etc/mkinitcpio.d/linux-cachyos-eac.preset").read_text()
+            self.assertIn('ALL_kver="/boot/vmlinuz-linux-cachyos-eac"\n', preset)
+            self.assertIn('default_image="/boot/initramfs-linux-cachyos-eac.img"\n', preset)
+            self.assertNotIn("uki", preset)
+            entry = Path(directory, "boot/loader/entries/linux-cachyos-eac.conf").read_text()
+            self.assertEqual(
+                entry.splitlines()[1:],
+                [
+                    "linux /vmlinuz-linux-cachyos-eac",
+                    "initrd /initramfs-linux-cachyos-eac.img",
+                    "options root=ROOT quiet lockdown=integrity lsm=landlock,lockdown,yama,integrity,bpf "
+                    "iommu.passthrough=0 intel_iommu=on module.sig_enforce=1 "
+                    "sysctl.kernel.kexec_load_disabled=1",
+                ],
+            )
+            self.assertIn("editor no\n", Path(directory, "boot/loader/loader.conf").read_text())
+            self.assertFalse(Path(directory, "efi").exists())
+
+    def test_each_boot_file_has_the_signature_of_cachyos_alone(self) -> None:
+        script = """
+KERNEL=linux-cachyos-eac SECURE_BOOT=yes unsigned_file=$1 file_with_two_signatures=$2
+run_in_target() {
+  if [[ $2 == --cert ]]; then
+    echo "$*"
+    [[ $4 != "$unsigned_file" ]]
+    return
+  fi
+  echo "signature 1"
+  if [[ $3 == "$file_with_two_signatures" ]]; then
+    echo "signature 2"
+  fi
+}
+choose_eac_boot_files
+are_boot_files_signed
+"""
+        files = [
+            "/boot/vmlinuz-linux-cachyos-eac",
+            "/boot/EFI/systemd/systemd-bootx64.efi",
+            "/boot/EFI/BOOT/BOOTX64.EFI",
+        ]
+        result = run_bash(script, "", "")
+        command = "sbverify --cert /usr/share/cachyos-eac/cachyos-eac-ca.crt"
+        self.assertEqual(result.stdout.splitlines(), [f"{command} {file}" for file in files], result.stderr)
+        self.assertEqual(result.returncode, 0)
+        for arguments in [(file, "") for file in files] + [("", file) for file in files]:
+            with self.subTest(arguments=arguments):
+                result = run_bash(script, *arguments)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("".join(arguments), result.stdout.splitlines()[-1])
+
+
 class VolumeKeyTest(unittest.TestCase):
     UUID = "92a0a1fe-2b63-487a-80d9-59d8f4410bd5"
     VOLUME_KEY = (
@@ -378,6 +473,7 @@ find_disks() {{ echo {disk}; }}
 read_disk_bytes() {{ echo $((200 * GIB)); }}
 check_network() {{ :; }}
 are_boot_files_signed() {{ echo "signed image: $KERNEL_IMAGE"; }}
+has_usable_tpm() {{ :; }}
 """
         answers = {
             "DISK": disk,
@@ -427,6 +523,19 @@ are_boot_files_signed() {{ echo "signed image: $KERNEL_IMAGE"; }}
         self.assertRegex(result.stdout, "add the CachyOS repositories for .* to /etc/pacman.conf")
         self.assertIn("pacman-key --populate cachyos", result.stdout)
         self.assertNotIn("achy", self.install_in_dry_run().stdout)
+
+    def test_eac_kernel_keeps_the_signatures_of_cachyos(self) -> None:
+        result = self.install_in_dry_run(KERNEL="linux-cachyos-eac")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(" systemd-boot-cachyos-signed cachyos-eac-signing-key", result.stdout)
+        self.assertIn("sbctl create-keys", result.stdout)
+        self.assertNotIn("sbctl sign", result.stdout)
+        self.assertNotIn("/efi", result.stdout.replace("/boot/efi/", ""))
+        self.assertIn("bootctl install --root=/mnt --esp-path=/boot ", result.stdout)
+        self.assertIn("sbctl enroll-keys --microsoft --custom", result.stdout)
+        result = self.install_in_dry_run(KERNEL="linux-cachyos-eac", SECURE_BOOT="no")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("KERNEL: linux-cachyos-eac needs SECURE_BOOT=yes", result.stdout)
 
     def test_root_is_locked_without_a_password(self) -> None:
         for password, is_locked in (("", True), (self.ROOT_PASSWORD, False)):

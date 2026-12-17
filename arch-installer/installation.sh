@@ -20,9 +20,12 @@ MIN_HOME_GIB=10
 ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 LUKS_TYPE=ca7d7ccb-63ed-4c53-861c-1742536059cc
 TEMPORARY_SUDO_RULE=/etc/sudoers.d/zz-install-arch
+ESP_DIRECTORY=/efi
 KERNEL_IMAGE=/efi/EFI/Linux/arch-linux.efi
 BOOT_LOADER=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 BOOT_LOADER_COPIES=(/efi/EFI/systemd/systemd-bootx64.efi /efi/EFI/BOOT/BOOTX64.EFI)
+SIGNATURE_CHECK="sudo sbctl verify"
+ENROLLMENT_OPTIONS=(--microsoft)
 MOUNT_OPTIONS=noatime,compress=zstd
 HOME_MOUNT_OPTIONS=$MOUNT_OPTIONS,nodev,nosuid
 TPM_OPTIONS=(--tpm2-device=auto --tpm2-public-key= --tpm2-pcrlock=)
@@ -43,6 +46,7 @@ source "$INSTALLER/answers.sh"
 source "$INSTALLER/computer.sh"
 source "$INSTALLER/conversion.sh"
 source "$INSTALLER/cachyos.sh"
+source "$INSTALLER/easy-anti-cheat.sh"
 
 STEP=
 STEP_INTERRUPTION=
@@ -79,7 +83,9 @@ claim_computer() {
 check_computer() {
   claim_computer
   check_network
-  if [[ $USE_TPM == yes ]]; then
+  if is_eac_kernel; then
+    check_eac_requirements
+  elif [[ $USE_TPM == yes ]]; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
   fi
   if is_cachyos_kernel; then
@@ -406,7 +412,7 @@ create_system_volume() {
 create_file_systems() {
   mkfs.fat -F 32 -n ESP "$ESP_PARTITION"
   create_system_volume
-  mount --mkdir -o umask=0077 "$ESP_PARTITION" "$TARGET/efi"
+  mount --mkdir -o umask=0077 "$ESP_PARTITION" "$TARGET$ESP_DIRECTORY"
   if [[ $USE_TPM == yes ]]; then
     mkfs.btrfs --force "/dev/mapper/$HOME_MAPPING"
     mount --mkdir -o "$HOME_MOUNT_OPTIONS" "/dev/mapper/$HOME_MAPPING" "$HOME_DIRECTORY"
@@ -438,17 +444,21 @@ configure_boot_image() {
   fi
   mkdir -p "$TARGET"/etc/{kernel,mkinitcpio.conf.d,mkinitcpio.d} "$(dirname "$TARGET$KERNEL_IMAGE")"
   printf 'MODULES=(%s)\nHOOKS=(%s)\n' "$modules" "$hooks" >"$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
-  cat >"$TARGET/etc/mkinitcpio.d/$KERNEL.preset" <<PRESET
-ALL_kver="/boot/vmlinuz-$KERNEL"
-PRESETS=('default')
-default_uki="$KERNEL_IMAGE"
-PRESET
   cat >"$TARGET/etc/vconsole.conf" <<CONSOLE
 KEYMAP=$KEYMAP
 XKBLAYOUT=$KEYBOARD_LAYOUTS
 XKBVARIANT=$KEYBOARD_VARIANTS
 CONSOLE
   root_options=$(format_root_options)
+  if is_eac_kernel; then
+    write_eac_boot_files "$root_options"
+    return
+  fi
+  cat >"$TARGET/etc/mkinitcpio.d/$KERNEL.preset" <<PRESET
+ALL_kver="/boot/vmlinuz-$KERNEL"
+PRESETS=('default')
+default_uki="$KERNEL_IMAGE"
+PRESET
   echo "$root_options quiet" >"$TARGET/etc/kernel/cmdline"
 }
 
@@ -486,6 +496,9 @@ list_packages() {
   fi
   if is_cachyos_kernel; then
     packages+=("${CACHYOS_PACKAGES[@]}")
+  fi
+  if is_eac_kernel; then
+    packages+=("${EAC_PACKAGES[@]}")
   fi
   printf '%s\n' "${packages[@]}"
 }
@@ -532,7 +545,7 @@ write_fstab() {
   for entry in "${SUBVOLUMES[@]}"; do
     echo "UUID=$file_system_uuid ${entry#*:} btrfs $MOUNT_OPTIONS,subvol=/${entry%%:*} 0 0"
   done
-  echo "UUID=$esp_file_system_uuid /efi vfat umask=0077 0 2"
+  echo "UUID=$esp_file_system_uuid $ESP_DIRECTORY vfat umask=0077 0 2"
   if [[ $USE_TPM == yes ]]; then
     echo "/dev/mapper/$HOME_MAPPING /home/$USER_NAME btrfs noauto,$HOME_MOUNT_OPTIONS 0 0"
   fi
@@ -649,11 +662,13 @@ install_boot_loader() {
   local file
   if [[ $SECURE_BOOT == yes ]]; then
     run_in_target sbctl create-keys
+  fi
+  if [[ $SECURE_BOOT == yes ]] && ! is_eac_kernel; then
     run_in_target sbctl sign --save --output "$BOOT_LOADER.signed" "$BOOT_LOADER"
   fi
   run_in_target mkinitcpio -P
   require_file "$KERNEL_IMAGE"
-  if ! bootctl install --root="$TARGET" --esp-path=/efi --variables=yes; then
+  if ! bootctl install --root="$TARGET" --esp-path="$ESP_DIRECTORY" --variables=yes; then
     [[ $DISK_SPACE == installed ]] || fail "The boot loader could not be installed."
     bootctl install --root="$TARGET" --esp-path=/efi --variables=no
   fi
@@ -668,6 +683,10 @@ install_boot_loader() {
 are_boot_files_signed() {
   local signed_count
   local files=("$KERNEL_IMAGE" "${BOOT_LOADER_COPIES[@]}")
+  if is_eac_kernel; then
+    are_eac_files_signed
+    return
+  fi
   signed_count=$(SYSTEMD_ESP_PATH=/efi run_in_target sbctl verify --json "${files[@]}" |
     grep -c '"is_signed": 1') || true
   [[ $signed_count == "${#files[@]}" ]]
@@ -711,7 +730,7 @@ configure_secure_boot() {
     return
   fi
   if ! are_boot_files_signed; then
-    NOTES+=("Secure Boot is not set up: not every boot file is signed. See: sudo sbctl verify")
+    NOTES+=("Secure Boot is not set up: not every boot file is signed. See: $SIGNATURE_CHECK")
     return
   fi
   if [[ $USE_TPM == yes ]]; then
@@ -724,9 +743,9 @@ turn it on in the firmware.")
   fi
   if is_in_setup_mode; then
     chattr -i "$EFI_VARIABLES"/{PK,KEK,db}-* 2>/dev/null || true
-    if ! run_in_target sbctl enroll-keys --microsoft; then
+    if ! run_in_target sbctl enroll-keys "${ENROLLMENT_OPTIONS[@]}"; then
       NOTES+=("The firmware did not accept the Secure Boot keys, so Secure Boot is not set up.
-To try again, run in the new system: sudo sbctl enroll-keys --microsoft
+To try again, run in the new system: sudo sbctl enroll-keys ${ENROLLMENT_OPTIONS[*]}
 If it names immutable files, run sudo chattr -i on them first.")
       return
     fi
@@ -736,7 +755,7 @@ turn it on in the firmware.")
   fi
   NOTES+=("Secure Boot is prepared, two steps are left:
   1. In the firmware settings, delete the Secure Boot keys, which puts it into setup mode.
-  2. In the new system, run: sudo sbctl enroll-keys --microsoft
+  2. In the new system, run: sudo sbctl enroll-keys ${ENROLLMENT_OPTIONS[*]}
      If it names immutable files, run sudo chattr -i on them first.
      Then restart and turn Secure Boot on in the firmware if it is still off.")
 }

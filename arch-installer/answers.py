@@ -30,6 +30,7 @@ class Kernel:
     name: str
     explanation: str
     can_hibernate: bool = True
+    is_for_anti_cheat: bool = False
 
     @property
     def is_from_cachyos(self) -> bool:
@@ -54,6 +55,15 @@ KERNELS = (
         can_hibernate=False,
     ),
     Kernel("linux-cachyos", "The current kernel with the patches of CachyOS and the best optimized build of them."),
+    Kernel(
+        "linux-cachyos-eac",
+        "For games with Easy Anti-Cheat, signed by CachyOS. It needs a TPM 2, the IOMMU and Secure Boot, which it "
+        "turns on. It cannot hibernate and loads only the kernel modules of CachyOS.\n\n"
+        "The initramfs and the boot entry are not signed. A thief who has the whole computer can change them and "
+        "then gets everything that the TPM opens without a password, even with Secure Boot.",
+        can_hibernate=False,
+        is_for_anti_cheat=True,
+    ),
     Kernel("linux-cachyos-lts", "The long-term kernel with the patches of CachyOS. It changes little between updates."),
 )
 CACHYOS_EXPLANATION = (
@@ -163,7 +173,7 @@ class Answers:
     @property
     def has_secure_boot(self) -> bool:
         if self.disk_choice is None or not self.disk_choice.is_installed:
-            return self.wants_secure_boot
+            return self.wants_secure_boot or self.kernel.is_for_anti_cheat
         system = self.disk_choice.disk.system
         return system.has_enrolled_keys or (self.wants_secure_boot and system.has_sbctl)
 

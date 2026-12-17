@@ -174,6 +174,10 @@ class InstallerApp(App[ExitAction]):
             f"{text}To hibernate it has to hold the memory in use, with an NVIDIA card its video memory too."
         )
 
+    @property
+    def needs_secure_boot(self) -> bool:
+        return not self.is_conversion and self.answers.kernel.is_for_anti_cheat
+
     def explain_secure_boot(self) -> str:
         reason = (
             "Without Secure Boot a thief who has the whole computer can read the system partition and try out "
@@ -181,6 +185,13 @@ class InstallerApp(App[ExitAction]):
         )
         if not self.computer.has_tpm:
             reason = "Secure Boot keeps others from replacing the boot files that ask for the disk password."
+        if self.needs_secure_boot:
+            reason = (
+                f"The kernel {self.answers.kernel.name} needs Secure Boot, so it stays on. CachyOS signs the kernel "
+                "and the boot loader, but nothing signs the initramfs and the boot entry. A thief who has the whole "
+                "computer can change them and then gets everything that the TPM opens without a password. They can "
+                "also be made to record a password that is typed at the start."
+            )
         if self.has_enrolled_keys:
             return f"{reason}\n\nThe firmware has the keys of this system, so its boot files stay signed."
         if not self.has_secure_boot_tools:
@@ -188,8 +199,8 @@ class InstallerApp(App[ExitAction]):
         if self.computer.is_in_setup_mode:
             return f"{reason}\n\nThe firmware is in setup mode, so the installer can enroll the keys."
         return (
-            f"{reason}\n\nThe firmware is not in setup mode. With yes the boot files are signed, and the two steps "
-            "that are left are shown at the end."
+            f"{reason}\n\nThe firmware is not in setup mode. With yes the installer prepares the keys and shows the "
+            "two steps that are left at the end."
         )
 
     def set_layouts(self, layouts: list[Layout]) -> None:

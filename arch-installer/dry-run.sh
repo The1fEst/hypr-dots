@@ -157,6 +157,9 @@ check_computer() {
   HOME_DIRECTORY=$TARGET/home/${USER_NAME:-}
   TABLE_BACKUP=$SCRATCH/partition-table.dump
   mkdir -p "$TARGET"/etc/{pam.d,skel,sudoers.d,systemd/system} "$TARGET/var/log"
+  if is_eac_kernel; then
+    check_eac_requirements
+  fi
   if is_cachyos_kernel; then
     CACHYOS_DIRECTORY=$SCRATCH/cachyos
     CACHYOS_PACMAN_CONFIG=$CACHYOS_DIRECTORY/pacman.conf

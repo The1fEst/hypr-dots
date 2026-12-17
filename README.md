@@ -87,7 +87,7 @@ removes the partitions it added.
 | System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
 | Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
 | Login | the proscenio login screen on greetd |
-| Hibernation | works, except with `linux-hardened`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
+| Hibernation | works, except with `linux-hardened` and `linux-cachyos-eac`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |
 
 Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as another subvolume.
@@ -101,6 +101,7 @@ Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as ano
 | `linux-zen` | a desktop that answers quickly, games | `nvidia-open-dkms`, built on the computer at each update |
 | `linux-hardened` | more protection against attacks, at some speed | `nvidia-open-dkms`, built on the computer at each update |
 | `linux-cachyos` | a desktop and games, with the patches of CachyOS | `linux-cachyos-nvidia-open` |
+| `linux-cachyos-eac` | games with [Easy Anti-Cheat](#easy-anti-cheat) | `linux-cachyos-eac-nvidia-open` |
 | `linux-cachyos-lts` | the same patches on the long-term kernel | `linux-cachyos-lts-nvidia-open` |
 
 `linux-hardened` is built without hibernation and lets only root create user namespaces, which the sandboxes
@@ -121,6 +122,29 @@ The packages have to be signed. The key that the installer trusts for them is
 `/etc/pacman.conf` names the architectures of these repositories. A disk moved to a computer with an older CPU
 does not start there.
 
+### Easy Anti-Cheat
+
+`linux-cachyos-eac` is for games that only accept a computer with Secure Boot, a TPM 2, the IOMMU and a kernel
+and boot loader signed by CachyOS. The installer refuses it without a TPM 2 and turns Secure Boot on with it.
+When the IOMMU is off in the firmware, it says so at the end.
+
+| Part | Setup |
+|---|---|
+| EFI system partition | on `/boot`, with the kernel and the initramfs as separate files and the entry `loader/entries/linux-cachyos-eac.conf`, where the kernel parameters are |
+| Boot loader | `systemd-boot-cachyos-signed`, also for later updates |
+| Secure Boot keys | those of this computer, Microsoft's and that of CachyOS, enrolled with `sbctl enroll-keys --microsoft --custom` |
+| Kernel | lockdown, only modules signed by CachyOS, so no DKMS, and no hibernation |
+
+`sbctl verify` lists the kernel and the boot loader as not signed, since it looks for the keys of this
+computer. Do not sign them with `sbctl`, Easy Anti-Cheat then refuses them.
+
+The initramfs and the boot entry are not signed. A thief who has the whole computer can change them, and the
+TPM then opens the system partition to them, even with Secure Boot on. The home stays closed without the
+password, but the hash of the password can be read and tried out.
+
+`systemd-boot-cachyos-signed` needs exactly the release of systemd that it was built from. When Arch Linux has a
+newer one, `pacman -Syu` refuses the update until CachyOS has built the boot loader again.
+
 ### What the encryption protects
 
 With a TPM 2 the computer starts as far as the login screen without a question: the TPM opens the system
@@ -136,9 +160,9 @@ down and keep it away from the computer.
 
 - **Protected**: the home, until its user logs in, and everything but the EFI system partition when the
   disk is taken out.
-- **Protected with Secure Boot only**: the system partition of a stolen computer, with the programs, the
-  logs, the saved Wi-Fi passwords, the hash of the password and the swap file. Without Secure Boot a thief
-  can start something else that asks the TPM for its key, and can replace the boot files with ones that
+- **Protected with Secure Boot only**, and not with `linux-cachyos-eac`: the system partition of a stolen
+  computer, with the programs, the logs, the saved Wi-Fi passwords, the hash of the password and the swap
+  file. Without Secure Boot a thief can start something else that asks the TPM for its key, and can replace the boot files with ones that
   record the password.
 - **Hibernated**: the swap file holds the memory, with the key of an open home in it, and opens with the
   TPM alone. Shut the computer down or log out where that matters.
@@ -150,12 +174,15 @@ The home is opened by `pam_proscenio_home.so` in `/etc/pam.d/greetd`, `/etc/pam.
 and puts a changed packaged one beside them as `.pacnew`: keep the `pam_proscenio_home.so` lines when
 merging it, and remove them before removing proscenio.
 
-The system partition is pinned to its volume key by `fixate-volume-key=` in `/etc/kernel/cmdline`, so that
-the TPM opens nothing after someone has put another partition in its place. After `cryptsetup reencrypt`
-the value is another one.
+The kernel parameters are in `/etc/kernel/cmdline`, for `linux-cachyos-eac` in the `options` line of
+`/boot/loader/entries/linux-cachyos-eac.conf` instead.
+
+The system partition is pinned to its volume key by the parameter `fixate-volume-key=`, so that the TPM opens
+nothing after someone has put another partition in its place. After `cryptsetup reencrypt` the value is
+another one.
 
 Discards stay off: the SSD is not told which blocks are free, since that would show an attacker how full
-the disk is. To turn them on for the system, edit `/etc/kernel/cmdline` and run `sudo mkinitcpio -P`: with
+the disk is. To turn them on for the system, edit the kernel parameters and run `sudo mkinitcpio -P`: with
 a TPM, append `,discard` to the value of `rd.luks.options`, and without one, add
 `rd.luks.options=discard`.
 
@@ -216,12 +243,12 @@ SECURE_BOOT=no
 ### Secure Boot
 
 When asked for, the installer creates keys with `sbctl` and signs the boot loader and the kernel image,
-which pacman hooks repeat after updates. If the firmware is in setup mode, it enrolls the keys together
-with Microsoft's. Otherwise two steps are left:
+which pacman hooks repeat after updates. Those of `linux-cachyos-eac` keep the signature of CachyOS. If the
+firmware is in setup mode, it enrolls the keys together with Microsoft's. Otherwise two steps are left:
 
 1. Delete the Secure Boot keys in the firmware settings, which puts it into setup mode.
-2. Run `sudo sbctl enroll-keys --microsoft` in the new system, reboot and turn Secure Boot on in the
-   firmware if it is still off. If `sbctl` names immutable files, run `sudo chattr -i` on them first.
+2. Run `sudo sbctl enroll-keys --microsoft` in the new system, with `--custom` added for
+   `linux-cachyos-eac`. Reboot and turn Secure Boot on in the firmware if it is still off. If `sbctl` names immutable files, run `sudo chattr -i` on them first.
 
 With a TPM 2, `secure-boot-binding.service` then binds the key of the system partition to PCR 7, the state
 of Secure Boot, at the first start with Secure Boot on. From then on the TPM refuses the key when Secure

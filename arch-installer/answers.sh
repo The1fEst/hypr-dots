@@ -1,4 +1,4 @@
-SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-lts)
+SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-eac linux-cachyos-lts)
 SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
 PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
 KEYBOARD_LAYOUTS=us
@@ -60,8 +60,9 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
   LOCALE              [en_US.UTF-8]
   TIME_ZONE           [UTC]
   HOST_NAME           [arch]
-  KERNEL              one of linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-lts;
-                      the last two also add the repositories of CachyOS [linux]
+  KERNEL              one of linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-eac
+                      linux-cachyos-lts; the last three also add the repositories of CachyOS, and
+                      linux-cachyos-eac needs a TPM 2 and SECURE_BOOT=yes [linux]
   VIDEO_DRIVERS       one or more of amd intel nvidia nouveau virtual [detected]
   SECURE_BOOT         yes or no [no]
 
@@ -233,6 +234,9 @@ check_answers() {
   HOME_DIRECTORY=$TARGET/home/$USER_NAME
   TARGET_MAPPINGS=("$HOME_MAPPING" "$SYSTEM_MAPPING")
   KERNEL_IMAGE=/efi/EFI/Linux/arch-$KERNEL.efi
+  if is_eac_kernel; then
+    choose_eac_boot_files
+  fi
   SECTOR_SIZE=$(read_sector_size "$DISK")
   SPACE_BYTES=$(read_disk_bytes "$DISK")
   if [[ $DISK_SPACE == free ]]; then
