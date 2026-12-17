@@ -26,6 +26,74 @@ VIDEO_DRIVERS = {
 
 
 @dataclass(frozen=True)
+class Encryption:
+    name: str
+    label: str
+    summary: str
+    explanation: str
+    password_use: str
+    secure_boot_reason: str
+    unsigned_boot_risk: str
+    needs_tpm: bool = False
+    has_home_partition: bool = False
+    has_disk_password: bool = False
+
+
+HOME_ENCRYPTION = Encryption(
+    "home",
+    "home with your password",
+    "home with password",
+    "The TPM opens the system at the start, your password opens the home when you log in. A thief cannot read the "
+    "home, not even from the whole computer, and reads nothing from the disk alone.",
+    "The password logs in, opens the encrypted home and works for sudo. The TPM slows down guessing. Without Secure "
+    "Boot choose a longer one.",
+    "Without Secure Boot a thief who has the whole computer can read the system partition and try out passwords on "
+    "the hash of yours.",
+    "A thief who has the whole computer can change them, read the system partition and try out passwords on the hash "
+    "of yours.",
+    needs_tpm=True,
+    has_home_partition=True,
+)
+PASSWORD_ENCRYPTION = Encryption(
+    "password",
+    "whole disk, password at every start",
+    "password at the start",
+    "Every start asks for the disk password, which is yours unless you set another one under User. Without it a thief "
+    "can read nothing, neither from the disk nor from the computer, so choose one that is hard to guess.",
+    "The user password logs in and works for sudo. The disk password is asked at every start.",
+    "Secure Boot keeps others from replacing the boot files that ask for the disk password.",
+    "Someone who has the computer for a while can change them and record the disk password.",
+    has_disk_password=True,
+)
+ENCRYPTIONS = (
+    HOME_ENCRYPTION,
+    Encryption(
+        "tpm",
+        "whole disk, opens by itself",
+        "opens by itself",
+        "The TPM opens the disk at the start without a question. It protects a disk that is taken out. In a stolen "
+        "computer the files are open to whoever gets past the login screen.",
+        "The password logs in and works for sudo. The disk opens without it.",
+        "Without Secure Boot a thief who has the whole computer can start something else and read everything on the "
+        "disk.",
+        "A thief who has the whole computer can change them and read everything on the disk.",
+        needs_tpm=True,
+    ),
+    PASSWORD_ENCRYPTION,
+    Encryption(
+        "none",
+        "none",
+        "none",
+        "Whoever has the disk or the computer can read and change everything on it.",
+        "The password logs in and works for sudo. It does not protect the files on the disk.",
+        "Secure Boot keeps others from replacing the boot files. The disk is not encrypted, so they can still read and "
+        "change everything else.",
+        "They can be changed like everything else on the disk, which is not encrypted.",
+    ),
+)
+
+
+@dataclass(frozen=True)
 class Kernel:
     name: str
     explanation: str
@@ -161,6 +229,7 @@ class Answers:
     user_name: str = ""
     user_password: str = ""
     root_password: str = ""
+    wanted_encryption: Encryption = HOME_ENCRYPTION
     disk_password: str = ""
     disk_choice: DiskChoice | None = None
     system_gib: int = DEFAULT_SYSTEM_GIB
@@ -171,8 +240,20 @@ class Answers:
     recovery_key: str = ""
 
     @property
+    def is_conversion(self) -> bool:
+        return self.disk_choice is not None and self.disk_choice.is_installed
+
+    @property
+    def encryption(self) -> Encryption:
+        return HOME_ENCRYPTION if self.is_conversion else self.wanted_encryption
+
+    @property
+    def has_new_recovery_key(self) -> bool:
+        return self.encryption.name != "none" and not self.disk_choice.is_started
+
+    @property
     def has_secure_boot(self) -> bool:
-        if self.disk_choice is None or not self.disk_choice.is_installed:
+        if not self.is_conversion:
             return self.wants_secure_boot or self.kernel.is_for_anti_cheat
         system = self.disk_choice.disk.system
         return system.has_enrolled_keys or (self.wants_secure_boot and system.has_sbctl)
@@ -235,12 +316,16 @@ def parse_computer(description: str, lsblk_text: str, memory_text: str) -> Compu
     )
 
 
-def find_minimum_volume_gib(has_tpm: bool) -> int:
-    return MIN_SYSTEM_GIB + (MIN_HOME_GIB if has_tpm else 0)
+def list_encryptions(has_tpm: bool) -> list[Encryption]:
+    return [encryption for encryption in ENCRYPTIONS if has_tpm or not encryption.needs_tpm]
 
 
-def list_disk_choices(computer: Computer) -> list[DiskChoice]:
-    minimum_gib = find_minimum_volume_gib(computer.has_tpm)
+def find_minimum_volume_gib(encryption: Encryption) -> int:
+    return MIN_SYSTEM_GIB + (MIN_HOME_GIB if encryption.has_home_partition else 0)
+
+
+def list_disk_choices(computer: Computer, encryption: Encryption) -> list[DiskChoice]:
+    minimum_gib = find_minimum_volume_gib(encryption)
     choices = []
     for disk in computer.disks:
         if disk.system:
@@ -250,24 +335,24 @@ def list_disk_choices(computer: Computer) -> list[DiskChoice]:
     return choices
 
 
-def find_system_range(volume_gib: int, swap_gib: int, has_tpm: bool) -> range:
-    if not has_tpm:
+def find_system_range(volume_gib: int, swap_gib: int, encryption: Encryption) -> range:
+    if not encryption.has_home_partition:
         return range(volume_gib, volume_gib + 1)
     return range(MIN_SYSTEM_GIB + swap_gib, volume_gib - MIN_HOME_GIB + 1)
 
 
-def choose_default_sizes(volume_gib: int, memory_gib: int, has_tpm: bool) -> tuple[int, int]:
+def choose_default_sizes(volume_gib: int, memory_gib: int, encryption: Encryption) -> tuple[int, int]:
     system_gib = volume_gib
-    if has_tpm:
+    if encryption.has_home_partition:
         system_gib = min(DEFAULT_SYSTEM_GIB, max(volume_gib // 2, MIN_SYSTEM_GIB))
     swap_gib = min(memory_gib, system_gib // 4, system_gib - MIN_SYSTEM_GIB)
     return system_gib, swap_gib
 
 
-def find_system_size_range(choice: DiskChoice, swap_gib: int, has_tpm: bool) -> range:
+def find_system_size_range(choice: DiskChoice, swap_gib: int, encryption: Encryption) -> range:
     if choice.is_installed:
         return choice.disk.system.find_system_range(swap_gib)
-    return find_system_range(choice.volume_gib, swap_gib, has_tpm)
+    return find_system_range(choice.volume_gib, swap_gib, encryption)
 
 
 def find_swap_size_range(choice: DiskChoice, system_gib: int) -> range:
@@ -275,12 +360,12 @@ def find_swap_size_range(choice: DiskChoice, system_gib: int) -> range:
     return range(system_gib - minimum_gib + 1)
 
 
-def choose_sizes(choice: DiskChoice, memory_gib: int, has_tpm: bool) -> tuple[int, int]:
+def choose_sizes(choice: DiskChoice, memory_gib: int, encryption: Encryption) -> tuple[int, int]:
     if choice.is_started or (choice.is_installed and choice.disk.system.reason):
         return 0, 0
     if choice.is_installed:
         return choice.disk.system.choose_default_sizes()
-    return choose_default_sizes(choice.volume_gib, memory_gib, has_tpm)
+    return choose_default_sizes(choice.volume_gib, memory_gib, encryption)
 
 
 def create_recovery_key() -> str:
@@ -342,7 +427,7 @@ def find_missing_items(answers: Answers) -> list[str]:
     return missing_items
 
 
-def format_answers(answers: Answers, computer: Computer) -> str:
+def format_answers(answers: Answers) -> str:
     choice = answers.disk_choice
     values = {
         "KEYBOARD_LAYOUTS": ",".join(layout.name for layout in answers.layouts),
@@ -354,7 +439,7 @@ def format_answers(answers: Answers, computer: Computer) -> str:
         "USER_NAME": answers.user_name,
         "USER_PASSWORD": answers.user_password,
         "ROOT_PASSWORD": answers.root_password,
-        "USE_TPM": "yes" if computer.has_tpm else "no",
+        "ENCRYPTION": answers.encryption.name,
         "DISK_PASSWORD": answers.disk_password,
         "DISK": choice.disk.name,
         "DISK_SPACE": "installed" if choice.is_installed else "whole" if choice.is_whole else "free",

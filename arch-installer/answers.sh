@@ -1,3 +1,4 @@
+SUPPORTED_ENCRYPTIONS=(home tpm password none)
 SUPPORTED_KERNELS=(linux linux-lts linux-zen linux-hardened linux-cachyos linux-cachyos-eac linux-cachyos-lts)
 SUPPORTED_VIDEO_DRIVERS=(amd intel nvidia nouveau virtual)
 PACKAGE_ACCOUNTS=(avahi geoclue git greeter i2c nvidia-persistenced pcscd seat)
@@ -10,7 +11,7 @@ HOST_NAME=arch
 USER_NAME=
 USER_PASSWORD=
 ROOT_PASSWORD=
-USE_TPM=
+ENCRYPTION=
 DISK_PASSWORD=
 DISK=
 DISK_SPACE=whole
@@ -22,7 +23,7 @@ SECURE_BOOT=no
 RECOVERY_KEY=
 ANSWER_NAMES=(
   KEYBOARD_LAYOUTS KEYBOARD_VARIANTS KEYMAP LOCALE TIME_ZONE HOST_NAME USER_NAME USER_PASSWORD ROOT_PASSWORD
-  USE_TPM DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB KERNEL VIDEO_DRIVERS SECURE_BOOT
+  ENCRYPTION DISK_PASSWORD DISK DISK_SPACE SYSTEM_GIB SWAP_GIB KERNEL VIDEO_DRIVERS SECURE_BOOT
   RECOVERY_KEY
 )
 
@@ -44,15 +45,19 @@ The answers file has one NAME=value per line. The value is taken as it is, witho
   DISK                a disk such as vda
   DISK_SPACE          whole, which erases the disk, free for its largest free space, or installed,
                       which encrypts the Arch Linux on it in place and keeps its files [whole]
-  USE_TPM             yes: a system and a home partition, opened by the TPM 2 and the password
-                      no: one partition, opened by DISK_PASSWORD at every start
-  SYSTEM_GIB          the size of the system partition, with USE_TPM=yes only
+  ENCRYPTION          home      a system and a home partition: the TPM 2 opens the system, USER_PASSWORD
+                                together with the TPM the home
+                      tpm       one partition, opened by the TPM 2
+                      password  one partition, opened by DISK_PASSWORD at every start
+                      none      one partition that is not encrypted
+  SYSTEM_GIB          the size of the system partition, with ENCRYPTION=home only
   SWAP_GIB            the size of the swap file on the system partition [0]
   USER_NAME           the user
-  USER_PASSWORD       the password of the user, which opens the home too with USE_TPM=yes
+  USER_PASSWORD       the password of the user
   ROOT_PASSWORD       the password of root, which is locked without one []
-  DISK_PASSWORD       with USE_TPM=no only [USER_PASSWORD]
-  RECOVERY_KEY        eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens
+  DISK_PASSWORD       with ENCRYPTION=password only [USER_PASSWORD]
+  RECOVERY_KEY        eight groups of eight letters out of cbdefghijklnrtuv, joined by hyphens; not
+                      with ENCRYPTION=none
   KEYBOARD_LAYOUTS    XKB layouts in their order, such as us,ru; the login screen starts with the
                       first one, so it needs the letters of the password [us]
   KEYBOARD_VARIANTS   their variants, such as ,phonetic []
@@ -141,6 +146,19 @@ is_size() {
   [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] || reject "Use a whole number of GiB."
 }
 
+is_encryption() {
+  [[ -n $1 && " ${SUPPORTED_ENCRYPTIONS[*]} " == *" $1 "* && $1 != *" "* ]] ||
+    reject "Use one of: ${SUPPORTED_ENCRYPTIONS[*]}"
+}
+
+has_home_partition() {
+  [[ $ENCRYPTION == home ]]
+}
+
+is_opened_by_tpm() {
+  [[ $ENCRYPTION == home || $ENCRYPTION == tpm ]]
+}
+
 is_kernel() {
   [[ -n $1 && " ${SUPPORTED_KERNELS[*]} " == *" $1 "* && $1 != *" "* ]] ||
     reject "Use one of: ${SUPPORTED_KERNELS[*]}"
@@ -219,14 +237,16 @@ check_answers() {
     check_answer ROOT_PASSWORD is_password
   fi
   check_answer DISK_PASSWORD is_password
-  check_answer USE_TPM is_yes_or_no
+  check_answer ENCRYPTION is_encryption
   check_answer DISK is_disk_name
   check_answer DISK_SPACE is_disk_space
   check_answer SWAP_GIB is_size
   check_answer KERNEL is_kernel
   check_answer VIDEO_DRIVERS is_video_driver_list
   check_answer SECURE_BOOT is_yes_or_no
-  check_answer RECOVERY_KEY is_recovery_key
+  if [[ $ENCRYPTION != none ]]; then
+    check_answer RECOVERY_KEY is_recovery_key
+  fi
 
   DISK=/dev/$DISK
   [[ ! -e /dev/mapper/home-$USER_NAME ]] || fail "/dev/mapper/home-$USER_NAME is in use. Close it, or restart the ISO."
@@ -243,7 +263,7 @@ check_answers() {
     read -r FREE_START_SECTOR SPACE_BYTES < <(measure_free_space "$DISK")
   fi
   space_gib=$((SPACE_BYTES / GIB - ESP_GIB))
-  if [[ $USE_TPM == no ]]; then
+  if ! has_home_partition; then
     require_space "$space_gib" $((MIN_SYSTEM_GIB + SWAP_GIB))
     return
   fi

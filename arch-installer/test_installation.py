@@ -62,6 +62,7 @@ class AnswersTest(unittest.TestCase):
         ("is_keyboard", "us "),
         ("is_password", "top secret ü"),
         ("is_video_driver_list", "amd nvidia"),
+        ("is_encryption", "none"),
         ("is_kernel", "linux-lts"),
         ("is_kernel", "linux-cachyos-lts"),
         ("is_kernel", "linux-cachyos-eac"),
@@ -79,6 +80,9 @@ class AnswersTest(unittest.TestCase):
         ("is_password", ""),
         ("is_password", "a\tb"),
         ("is_video_driver_list", "nvidia nouveau"),
+        ("is_encryption", ""),
+        ("is_encryption", "home tpm"),
+        ("is_encryption", "yes"),
         ("is_kernel", ""),
         ("is_kernel", "linux linux-lts"),
         ("is_kernel", "linux-rt"),
@@ -150,6 +154,10 @@ class PamTest(unittest.TestCase):
         self.assertEqual(self.edit(text, 3), (1, [text.strip()]))
 
 
+LUKS_TYPE = "CA7D7CCB-63ED-4C53-861C-1742536059CC"
+LINUX_TYPE = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+
+
 class PartitionTest(unittest.TestCase):
     SCRIPT = """
 read_disk_bytes() { stat -c %s "$1"; }
@@ -157,7 +165,7 @@ read_sector_size() { echo 512; }
 wait_for_partitions() { :; }
 TABLE_BACKUP=$1.dump
 DISK=$1
-USE_TPM=$2
+ENCRYPTION=$2
 DISK_SPACE=$3
 SYSTEM_GIB=1
 SECTOR_SIZE=512
@@ -172,14 +180,14 @@ delete_new_partitions >&2
 sfdisk --dump "$DISK"
 """
 
-    def partition(self, use_tpm: str, disk_space: str) -> tuple[list[str], list[str]]:
+    def partition(self, encryption: str, disk_space: str) -> tuple[list[str], list[str]]:
         with tempfile.TemporaryDirectory() as directory:
             disk = Path(directory) / "disk.img"
             with disk.open("wb") as file:
                 file.truncate(4 * 1024**3)
             table = GPT_TABLE.replace("last-lba: 4194270", "last-lba: 8388574")
             subprocess.run(["sfdisk", "--quiet", str(disk)], input=table, text=True, check=True)
-            result = run_bash(self.SCRIPT, str(disk), use_tpm, disk_space)
+            result = run_bash(self.SCRIPT, str(disk), encryption, disk_space)
             self.assertEqual(result.returncode, 0, result.stderr)
             return tuple(
                 [line.partition(" : ")[2] for line in part.splitlines() if " : " in line]
@@ -187,17 +195,27 @@ sfdisk --dump "$DISK"
             )
 
     def test_free_space_keeps_the_other_partition(self) -> None:
-        for use_tpm, names in (("yes", ["ESP", "System", "Home"]), ("no", ["ESP", "System"])):
-            with self.subTest(use_tpm=use_tpm):
-                new_table, restored_table = self.partition(use_tpm, "free")
+        for encryption, names, system_type in (
+            ("home", ["ESP", "System", "Home"], LUKS_TYPE),
+            ("tpm", ["ESP", "System"], LUKS_TYPE),
+            ("password", ["ESP", "System"], LUKS_TYPE),
+            ("none", ["ESP", "System"], LINUX_TYPE),
+        ):
+            with self.subTest(encryption=encryption):
+                new_table, restored_table = self.partition(encryption, "free")
                 self.assertEqual([line.rpartition("name=")[2].strip('"') for line in new_table[1:]], names)
+                self.assertIn(f"type={system_type}", new_table[2])
                 self.assertEqual(restored_table, new_table[:1])
 
     def test_whole_disk(self) -> None:
-        new_table, _ = self.partition("yes", "whole")
-        sizes = [int(line.partition("size=")[2].partition(",")[0]) * 512 for line in new_table]
-        self.assertEqual(sizes[:2], [1024**3, 1024**3])
-        self.assertEqual(len(sizes), 3)
+        for encryption, partition_count, system_type in (("home", 3, LUKS_TYPE), ("none", 2, LINUX_TYPE)):
+            with self.subTest(encryption=encryption):
+                new_table, _ = self.partition(encryption, "whole")
+                sizes = [int(line.partition("size=")[2].partition(",")[0]) * 512 for line in new_table]
+                self.assertEqual(sizes[0], 1024**3)
+                self.assertEqual(sizes[1] == 1024**3, encryption == "home")
+                self.assertEqual(len(sizes), partition_count)
+                self.assertIn(f"type={system_type}", new_table[1])
 
 
 class KernelTest(unittest.TestCase):
@@ -342,6 +360,29 @@ echo checked
             self.assertIn(f"--recv-keys {key}\n", result.stdout)
 
 
+class BootOptionTest(unittest.TestCase):
+    def test_options_open_the_disk(self) -> None:
+        script = """
+TARGET=$1 ENCRYPTION=$2 SYSTEM_PARTITION=partition SYSTEM_OPTIONS=TPM_OPTIONS
+[[ $ENCRYPTION != none ]] || SYSTEM_DEVICE=$SYSTEM_PARTITION
+cryptsetup() { echo LUKS; }
+blkid() { echo "BTRFS_OF_${*: -1}"; }
+configure_boot_image
+cat "$TARGET/etc/kernel/cmdline"
+grep -c sd-encrypt "$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
+"""
+        root = "root=/dev/mapper/cryptroot rootflags=subvol=/@ rw quiet"
+        for encryption, options, encryption_hook_count in (
+            ("home", f"rd.luks.name=LUKS=cryptroot rd.luks.options=LUKS=TPM_OPTIONS {root}", "1"),
+            ("tpm", f"rd.luks.name=LUKS=cryptroot rd.luks.options=LUKS=TPM_OPTIONS {root}", "1"),
+            ("password", f"rd.luks.name=LUKS=cryptroot {root}", "1"),
+            ("none", "root=UUID=BTRFS_OF_partition rootflags=subvol=/@ rw quiet", "0"),
+        ):
+            with self.subTest(encryption=encryption), tempfile.TemporaryDirectory() as directory:
+                result = run_bash(script, directory, encryption)
+                self.assertEqual(result.stdout.splitlines(), [options, encryption_hook_count], result.stderr)
+
+
 class EasyAntiCheatTest(unittest.TestCase):
     def test_needs_secure_boot(self) -> None:
         for secure_boot, status in (("yes", 0), ("no", 1)):
@@ -352,7 +393,7 @@ class EasyAntiCheatTest(unittest.TestCase):
 
     def test_tpm_is_required_and_iommu_is_not(self) -> None:
         script = """
-KERNEL=linux-cachyos-eac USE_TPM=no ACPI_TABLES=$1
+KERNEL=linux-cachyos-eac ENCRYPTION=password ACPI_TABLES=$1
 claim_computer() { :; }
 check_network() { :; }
 check_cachyos_packages() { echo checked; }
@@ -477,7 +518,7 @@ has_usable_tpm() {{ :; }}
 """
         answers = {
             "DISK": disk,
-            "USE_TPM": "yes",
+            "ENCRYPTION": "home",
             "SYSTEM_GIB": "100",
             "USER_NAME": "ann",
             "USER_PASSWORD": self.PASSWORD,
@@ -493,9 +534,9 @@ has_usable_tpm() {{ :; }}
 
     def test_prints_every_step_and_no_secret(self) -> None:
         steps = run_bash('printf "%s\\n" "${STEPS[@]%:*}"').stdout.splitlines()
-        for use_tpm, volume_count in (("yes", 2), ("no", 1)):
-            with self.subTest(use_tpm=use_tpm):
-                result = self.install_in_dry_run(USE_TPM=use_tpm)
+        for encryption, volume_count in (("home", 2), ("tpm", 1), ("password", 1), ("none", 0)):
+            with self.subTest(encryption=encryption):
+                result = self.install_in_dry_run(ENCRYPTION=encryption)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 titles = [line[4:] for line in result.stdout.splitlines() if line.startswith("==> ")]
                 self.assertEqual(
@@ -505,6 +546,29 @@ has_usable_tpm() {{ :; }}
                 self.assertNotIn(self.PASSWORD, result.stdout + result.stderr)
                 self.assertNotIn(RECOVERY_KEY, result.stdout + result.stderr)
                 self.assertNotIn("command not found", result.stdout + result.stderr)
+
+    def test_encryption_decides_about_the_volumes(self) -> None:
+        for encryption, device, tpm_count, has_home_subvolume, is_bound in (
+            ("home", "/dev/mapper/cryptroot", 2, False, True),
+            ("tpm", "/dev/mapper/cryptroot", 1, True, True),
+            ("password", "/dev/mapper/cryptroot", 0, True, False),
+            ("none", "/dev/disk/by-partuuid/", 0, True, False),
+        ):
+            with self.subTest(encryption=encryption):
+                output = self.install_in_dry_run(ENCRYPTION=encryption).stdout
+                self.assertIn(f"mkfs.btrfs --force {device}", output)
+                self.assertEqual(output.count("systemd-cryptenroll --tpm2-device"), tpm_count)
+                self.assertEqual("subvolume create /mnt/@home" in output, has_home_subvolume)
+                self.assertEqual("pam_proscenio_home.so" in output, not has_home_subvolume)
+                self.assertEqual("secure-boot-binding.service" in output, is_bound)
+                self.assertEqual("fixate-volume-key" in output, is_bound)
+                self.assertEqual("recovery key" in output, encryption != "none")
+
+    def test_recovery_key_is_needed_for_an_encrypted_disk(self) -> None:
+        for encryption, status in (("home", 1), ("none", 0)):
+            with self.subTest(encryption=encryption):
+                result = self.install_in_dry_run(ENCRYPTION=encryption, RECOVERY_KEY="")
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
 
     def test_chosen_kernel_is_installed(self) -> None:
         result = self.install_in_dry_run(KERNEL="linux-lts")

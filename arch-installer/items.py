@@ -7,6 +7,7 @@ from answers import DiskChoice
 from editors import (
     DiskEditor,
     Editor,
+    EncryptionEditor,
     HostNameEditor,
     KernelEditor,
     KeyboardEditor,
@@ -47,7 +48,7 @@ def read_disk(app: "InstallerApp") -> str:
 
 
 def read_system_size(app: "InstallerApp") -> str:
-    if not app.computer.has_tpm:
+    if not app.answers.encryption.has_home_partition:
         return "everything"
     if app.answers.disk_choice is None:
         return "after the disk"
@@ -105,6 +106,12 @@ ITEMS = [
         "Found by city, region, country or offset, such as +5.",
         TimeZoneEditor,
         has_search=True,
+    ),
+    Item(
+        "Encryption",
+        lambda app: app.answers.encryption.summary,
+        "What protects the files when someone else has the disk or the computer. Two of the choices need a TPM 2.",
+        EncryptionEditor,
     ),
     DISK_ITEM,
     SYSTEM_SIZE_ITEM,

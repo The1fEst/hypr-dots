@@ -252,7 +252,7 @@ check_conversion_answers() {
   check_answer SECURE_BOOT is_yes_or_no
   check_answer RECOVERY_KEY is_recovery_key
   DISK=/dev/$DISK
-  USE_TPM=yes
+  ENCRYPTION=home
   read_disk_layout || fail "DISK: The system on $DISK cannot be converted."
   if is_conversion_started; then
     STEPS=("${RESUMPTION_STEPS[@]}")

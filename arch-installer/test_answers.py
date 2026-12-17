@@ -5,8 +5,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from answers import (
+    ENCRYPTIONS,
     GIB,
+    HOME_ENCRYPTION,
     KERNELS,
+    PASSWORD_ENCRYPTION,
     Answers,
     Computer,
     Disk,
@@ -24,6 +27,7 @@ from answers import (
     find_system_range,
     format_answers,
     list_disk_choices,
+    list_encryptions,
     parse_computer,
 )
 from catalog import Layout
@@ -37,18 +41,18 @@ RU = Layout("ru", "", "Russian", has_latin_letters=False)
 class SizeTest(unittest.TestCase):
     def test_default_sizes(self) -> None:
         cases = [
-            ((40, 16, True), (30, 0)),
-            ((59, 16, True), (30, 0)),
-            ((120, 16, True), (60, 15)),
-            ((499, 16, True), (100, 16)),
-            ((499, 64, True), (100, 25)),
-            ((30, 16, False), (30, 0)),
-            ((499, 16, False), (499, 16)),
+            ((40, 16, HOME_ENCRYPTION), (30, 0)),
+            ((59, 16, HOME_ENCRYPTION), (30, 0)),
+            ((120, 16, HOME_ENCRYPTION), (60, 15)),
+            ((499, 16, HOME_ENCRYPTION), (100, 16)),
+            ((499, 64, HOME_ENCRYPTION), (100, 25)),
+            ((30, 16, PASSWORD_ENCRYPTION), (30, 0)),
+            ((499, 16, PASSWORD_ENCRYPTION), (499, 16)),
         ]
-        for (volume_gib, memory_gib, has_tpm), sizes in cases:
-            with self.subTest(volume_gib=volume_gib, has_tpm=has_tpm):
-                self.assertEqual(choose_default_sizes(volume_gib, memory_gib, has_tpm), sizes)
-                self.assertIn(sizes[0], find_system_range(volume_gib, sizes[1], has_tpm))
+        for (volume_gib, memory_gib, encryption), sizes in cases:
+            with self.subTest(volume_gib=volume_gib, encryption=encryption.name):
+                self.assertEqual(choose_default_sizes(volume_gib, memory_gib, encryption), sizes)
+                self.assertIn(sizes[0], find_system_range(volume_gib, sizes[1], encryption))
 
     def test_bar_follows_the_sizes(self) -> None:
         self.assertEqual(draw_bar([("ESP", 1), ("system", 100), ("home", 100)], 20, "#=."), "#=========..........")
@@ -113,13 +117,13 @@ class ComputerTest(unittest.TestCase):
 
     def test_only_spaces_that_are_large_enough_are_offered(self) -> None:
         cases = [
-            ("yes", 41, [("sda", True), ("sda", False)]),
-            ("yes", 40, [("sda", True)]),
-            ("no", 31, [("sda", True), ("sda", False), ("sdb", True)]),
+            (HOME_ENCRYPTION, 41, [("sda", True), ("sda", False)]),
+            (HOME_ENCRYPTION, 40, [("sda", True)]),
+            (PASSWORD_ENCRYPTION, 31, [("sda", True), ("sda", False), ("sdb", True)]),
         ]
-        for tpm, free_gib, expected_choices in cases:
-            with self.subTest(tpm=tpm, free_gib=free_gib):
-                choices = list_disk_choices(self.parse(tpm, free_gib))
+        for encryption, free_gib, expected_choices in cases:
+            with self.subTest(encryption=encryption.name, free_gib=free_gib):
+                choices = list_disk_choices(self.parse("yes", free_gib), encryption)
                 self.assertEqual([(choice.disk.name, choice.is_whole) for choice in choices], expected_choices)
 
 
@@ -154,18 +158,27 @@ class AnswersTest(unittest.TestCase):
         answers.user_password = "a=b"
         answers.disk_choice = DiskChoice(Disk("vda", "", 100 * GIB, 0, ()), is_whole=True)
         self.assertEqual(find_missing_items(answers), [])
-        lines = format_answers(answers, Computer(has_tpm=True)).splitlines()
+        lines = format_answers(answers).splitlines()
         for line in ("KEYBOARD_LAYOUTS=us,ru", "KEYBOARD_VARIANTS=,phonetic", "USER_PASSWORD=a=b", "DISK=vda"):
             self.assertIn(line, lines)
-        self.assertIn("USE_TPM=yes", lines)
+        self.assertIn("ENCRYPTION=home", lines)
         self.assertIn("KERNEL=linux", lines)
 
-    def test_kernels_are_those_of_the_installer(self) -> None:
-        script = 'source "$1"; printf "%s\\n" "${SUPPORTED_KERNELS[@]}"'
-        result = subprocess.run(
-            ["bash", "-c", script, "test", DIRECTORY / "answers.sh"], capture_output=True, text=True, check=True
-        )
-        self.assertEqual(result.stdout.splitlines(), [kernel.name for kernel in KERNELS])
+    def test_encryptions_without_a_tpm(self) -> None:
+        self.assertEqual([encryption.name for encryption in list_encryptions(has_tpm=False)], ["password", "none"])
+        self.assertEqual(list_encryptions(has_tpm=True), list(ENCRYPTIONS))
+
+    def test_choices_are_those_of_the_installer(self) -> None:
+        for array, choices in (("SUPPORTED_KERNELS", KERNELS), ("SUPPORTED_ENCRYPTIONS", ENCRYPTIONS)):
+            with self.subTest(array=array):
+                script = f'source "$1"; printf "%s\\n" "${{{array}[@]}}"'
+                result = subprocess.run(
+                    ["bash", "-c", script, "test", DIRECTORY / "answers.sh"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), [choice.name for choice in choices])
 
 
 if __name__ == "__main__":

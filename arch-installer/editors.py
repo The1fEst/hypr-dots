@@ -365,9 +365,21 @@ class VideoDriverEditor(Editor):
         self.query_one(SearchList).update_options(self.query_one(OptionList).highlighted or 0)
 
 
+class EncryptionEditor(ChoiceEditor):
+    def list_entries(self) -> list[Entry]:
+        encryptions = rules.list_encryptions(self.menu.computer.has_tpm)
+        return [Entry(encryption.label, encryption.explanation, encryption) for encryption in encryptions]
+
+    def read_value(self) -> rules.Encryption:
+        return self.answers.wanted_encryption
+
+    def replace_value(self, value: rules.Encryption) -> None:
+        self.menu.replace_encryption(value)
+
+
 class DiskEditor(Editor):
     def create_controls(self) -> Iterable[Widget]:
-        self.choices = rules.list_disk_choices(self.menu.computer)
+        self.choices = rules.list_disk_choices(self.menu.computer, self.answers.wanted_encryption)
         if self.choices:
             labels = [create_text(self.describe_choice(choice)) for choice in self.choices]
             yield PlainOptionList(*labels, compact=True)
@@ -391,7 +403,7 @@ class DiskEditor(Editor):
         options.focus()
 
     def explain_absence(self) -> str:
-        minimum_gib = rules.find_minimum_volume_gib(self.menu.computer.has_tpm) + rules.ESP_GIB
+        minimum_gib = rules.find_minimum_volume_gib(self.answers.wanted_encryption) + rules.ESP_GIB
         return (
             f"No disk is large enough and unused. It needs {minimum_gib} GiB, as a whole disk or as one free "
             "space on a GPT disk. The disk the ISO started from is not offered."
@@ -494,8 +506,8 @@ class SystemSizeEditor(SizeEditor):
         return self.answers.system_gib
 
     def find_range(self) -> range:
-        has_tpm = self.menu.computer.has_tpm
-        return rules.find_system_size_range(self.answers.disk_choice, self.answers.swap_gib, has_tpm)
+        answers = self.answers
+        return rules.find_system_size_range(answers.disk_choice, answers.swap_gib, answers.encryption)
 
     def replace_size(self, size: int) -> tuple[int, int]:
         return size, self.answers.swap_gib
@@ -572,15 +584,11 @@ class UserEditor(FormEditor):
     ]
 
     def list_fields(self) -> list[tuple[str, str, bool]]:
-        return self.USER_FIELDS if self.menu.computer.has_tpm else self.USER_FIELDS + self.DISK_FIELDS
+        has_disk_password = self.answers.encryption.has_disk_password
+        return self.USER_FIELDS + (self.DISK_FIELDS if has_disk_password else [])
 
     def explain(self) -> str:
-        if self.menu.computer.has_tpm:
-            return (
-                "The password logs in, opens the encrypted home and works for sudo. The TPM slows down guessing. "
-                "Without Secure Boot choose a longer one."
-            )
-        return "The user password logs in and works for sudo. The disk password is asked at every start."
+        return self.answers.encryption.password_use
 
     def find_error(self, values: dict[str, str]) -> str:
         error = rules.check_user_name(values["user_name"], self.menu.computer.account_names)

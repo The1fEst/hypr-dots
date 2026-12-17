@@ -6,6 +6,7 @@ REPOSITORY_BRANCH=${HYPR_DOTS_BRANCH:-main}
 INSTALLER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 TARGET=/mnt
 SYSTEM_MAPPING=cryptroot
+SYSTEM_DEVICE=/dev/mapper/$SYSTEM_MAPPING
 LOG=/var/log/install-arch.log
 PID_FILE=/run/install-arch.pid
 TABLE_BACKUP=/run/install-arch-partition-table.dump
@@ -19,6 +20,7 @@ MIN_SYSTEM_GIB=30
 MIN_HOME_GIB=10
 ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 LUKS_TYPE=ca7d7ccb-63ed-4c53-861c-1742536059cc
+LINUX_TYPE=0fc63daf-8483-4772-8e79-3d69d8477de4
 TEMPORARY_SUDO_RULE=/etc/sudoers.d/zz-install-arch
 ESP_DIRECTORY=/efi
 KERNEL_IMAGE=/efi/EFI/Linux/arch-linux.efi
@@ -85,7 +87,7 @@ check_computer() {
   check_network
   if is_eac_kernel; then
     check_eac_requirements
-  elif [[ $USE_TPM == yes ]]; then
+  elif is_opened_by_tpm; then
     has_usable_tpm || fail "The TPM 2 could not open a test volume. Nothing was changed."
   fi
   if is_cachyos_kernel; then
@@ -195,15 +197,25 @@ print_outcome() {
   fi
   echo "Arch Linux with hypr-dots is installed. Remove the installation medium and restart."
   echo
-  if [[ $USE_TPM == yes ]]; then
-    echo "The computer starts as far as the login screen without a question. The password of $USER_NAME logs in"
-    echo "and opens the encrypted home."
-    echo "The recovery key opens the home at the login screen when the TPM cannot, and the system at its start."
-  else
-    echo "Every start asks for the disk password, then the login screen asks for the password of $USER_NAME."
-    echo "The recovery key works in place of the disk password."
+  case $ENCRYPTION in
+    home)
+      echo "The computer starts as far as the login screen without a question. The password of $USER_NAME logs in"
+      echo "and opens the encrypted home."
+      echo "The recovery key opens the home at the login screen when the TPM cannot, and the system at its start."
+      ;;
+    tpm)
+      echo "The computer starts as far as the login screen without a question. The recovery key opens the disk at"
+      echo "the start when the TPM cannot."
+      ;;
+    password)
+      echo "Every start asks for the disk password, then the login screen asks for the password of $USER_NAME."
+      echo "The recovery key works in place of the disk password."
+      ;;
+    none) echo "The disk is not encrypted, whoever has it can read it." ;;
+  esac
+  if [[ $ENCRYPTION != none ]]; then
+    echo "Keep the recovery key somewhere other than this machine."
   fi
-  echo "Keep the recovery key somewhere other than this machine."
   if [[ $DISK_SPACE == free ]]; then
     echo "The other system is not in the boot menu of this one, start it from the boot menu of the firmware."
   fi
@@ -223,6 +235,7 @@ partition_disk() {
   local esp_sector_count=$((ESP_GIB * GIB / SECTOR_SIZE))
   local system_sector_count=$((SPACE_BYTES / SECTOR_SIZE - esp_sector_count))
   local home_sector_count
+  local system_type=$LUKS_TYPE
   ESP_UUID=$(uuidgen)
   SYSTEM_UUID=$(uuidgen)
   HOME_UUID=$(uuidgen)
@@ -230,7 +243,11 @@ partition_disk() {
   SYSTEM_PARTITION=/dev/disk/by-partuuid/$SYSTEM_UUID
   HOME_PARTITION=/dev/disk/by-partuuid/$HOME_UUID
   NEW_PARTITION_UUIDS=("$ESP_UUID" "$SYSTEM_UUID")
-  if [[ $USE_TPM == yes ]]; then
+  if [[ $ENCRYPTION == none ]]; then
+    system_type=$LINUX_TYPE
+    SYSTEM_DEVICE=$SYSTEM_PARTITION
+  fi
+  if has_home_partition; then
     NEW_PARTITION_UUIDS+=("$HOME_UUID")
     system_size=", size=${SYSTEM_GIB}GiB"
     home_sector_count=$((system_sector_count - SYSTEM_GIB * GIB / SECTOR_SIZE))
@@ -240,8 +257,8 @@ partition_disk() {
     {
       echo "label: gpt"
       echo "size=${ESP_GIB}GiB, type=$ESP_TYPE, uuid=$ESP_UUID, name=\"ESP\""
-      echo "type=$LUKS_TYPE, uuid=$SYSTEM_UUID, name=\"System\"${system_size:-}"
-      if [[ $USE_TPM == yes ]]; then
+      echo "type=$system_type, uuid=$SYSTEM_UUID, name=\"System\"${system_size:-}"
+      if has_home_partition; then
         echo "type=$LUKS_TYPE, uuid=$HOME_UUID, name=\"Home\""
       fi
     } | sfdisk --wipe always --wipe-partitions always "$DISK"
@@ -257,9 +274,9 @@ partition_disk() {
   {
     echo "start=$start_sector, size=$esp_sector_count, type=$ESP_TYPE, uuid=$ESP_UUID, name=\"ESP\""
     start_sector=$((start_sector + esp_sector_count))
-    echo "start=$start_sector, size=$system_sector_count, type=$LUKS_TYPE, uuid=$SYSTEM_UUID, name=\"System\""
+    echo "start=$start_sector, size=$system_sector_count, type=$system_type, uuid=$SYSTEM_UUID, name=\"System\""
     start_sector=$((start_sector + system_sector_count))
-    if [[ $USE_TPM == yes ]]; then
+    if has_home_partition; then
       echo "start=$start_sector, size=$home_sector_count, type=$LUKS_TYPE, uuid=$HOME_UUID, name=\"Home\""
     fi
   } | sfdisk --append --wipe never --wipe-partitions always "$DISK"
@@ -372,33 +389,38 @@ encrypt_volume() {
 }
 
 encrypt_volumes() {
-  if [[ $USE_TPM == no ]]; then
-    encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" password
+  if [[ $ENCRYPTION == none ]]; then
+    echo "The disk is not encrypted."
     return
   fi
-  encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" tpm
-  encrypt_volume "$HOME_PARTITION" "$HOME_MAPPING" tpm-and-password
+  if is_opened_by_tpm; then
+    encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" tpm
+  else
+    encrypt_volume "$SYSTEM_PARTITION" "$SYSTEM_MAPPING" password
+  fi
+  if has_home_partition; then
+    encrypt_volume "$HOME_PARTITION" "$HOME_MAPPING" tpm-and-password
+  fi
 }
 
 mount_subvolumes() {
   local entry
   for entry in "$@"; do
-    mount --mkdir -o "$MOUNT_OPTIONS,subvol=/${entry%%:*}" "/dev/mapper/$SYSTEM_MAPPING" "$TARGET${entry#*:}"
+    mount --mkdir -o "$MOUNT_OPTIONS,subvol=/${entry%%:*}" "$SYSTEM_DEVICE" "$TARGET${entry#*:}"
   done
 }
 
 create_system_volume() {
   local entry
-  local device=/dev/mapper/$SYSTEM_MAPPING
   SUBVOLUMES=(@:/ @log:/var/log @pkg:/var/cache/pacman/pkg)
   if ((SWAP_GIB)); then
     SUBVOLUMES+=(@swap:/swap)
   fi
-  if [[ $USE_TPM == no ]]; then
+  if ! has_home_partition; then
     SUBVOLUMES+=(@home:/home)
   fi
-  mkfs.btrfs --force "$device"
-  mount "$device" "$TARGET"
+  mkfs.btrfs --force "$SYSTEM_DEVICE"
+  mount "$SYSTEM_DEVICE" "$TARGET"
   for entry in "${SUBVOLUMES[@]}"; do
     btrfs subvolume create "$TARGET/${entry%%:*}"
   done
@@ -413,7 +435,7 @@ create_file_systems() {
   mkfs.fat -F 32 -n ESP "$ESP_PARTITION"
   create_system_volume
   mount --mkdir -o umask=0077 "$ESP_PARTITION" "$TARGET$ESP_DIRECTORY"
-  if [[ $USE_TPM == yes ]]; then
+  if has_home_partition; then
     mkfs.btrfs --force "/dev/mapper/$HOME_MAPPING"
     mount --mkdir -o "$HOME_MOUNT_OPTIONS" "/dev/mapper/$HOME_MAPPING" "$HOME_DIRECTORY"
   fi
@@ -424,12 +446,17 @@ create_file_systems() {
 
 format_root_options() {
   local volume_uuid options
+  if [[ $ENCRYPTION == none ]]; then
+    volume_uuid=$(blkid -s UUID -o value "$SYSTEM_DEVICE") || return
+    echo "root=UUID=$volume_uuid rootflags=subvol=/@ rw"
+    return
+  fi
   volume_uuid=$(cryptsetup luksUUID "$SYSTEM_PARTITION") || return
   options="rd.luks.name=$volume_uuid=$SYSTEM_MAPPING"
-  if [[ $USE_TPM == yes ]]; then
+  if is_opened_by_tpm; then
     options+=" rd.luks.options=$volume_uuid=$SYSTEM_OPTIONS"
   fi
-  echo "$options root=/dev/mapper/$SYSTEM_MAPPING rootflags=subvol=/@ rw"
+  echo "$options root=$SYSTEM_DEVICE rootflags=subvol=/@ rw"
 }
 
 configure_boot_image() {
@@ -441,6 +468,9 @@ configure_boot_image() {
   fi
   if [[ $VIDEO_DRIVERS == nvidia ]]; then
     hooks=${hooks/ kms/}
+  fi
+  if [[ $ENCRYPTION == none ]]; then
+    hooks=${hooks/ sd-encrypt/}
   fi
   mkdir -p "$TARGET"/etc/{kernel,mkinitcpio.conf.d,mkinitcpio.d} "$(dirname "$TARGET$KERNEL_IMAGE")"
   printf 'MODULES=(%s)\nHOOKS=(%s)\n' "$modules" "$hooks" >"$TARGET/etc/mkinitcpio.conf.d/install-arch.conf"
@@ -540,13 +570,13 @@ run_as_user() {
 
 write_fstab() {
   local entry file_system_uuid esp_file_system_uuid
-  file_system_uuid=$(blkid -s UUID -o value "/dev/mapper/$SYSTEM_MAPPING") || return
+  file_system_uuid=$(blkid -s UUID -o value "$SYSTEM_DEVICE") || return
   esp_file_system_uuid=$(blkid -s UUID -o value "$ESP_PARTITION") || return
   for entry in "${SUBVOLUMES[@]}"; do
     echo "UUID=$file_system_uuid ${entry#*:} btrfs $MOUNT_OPTIONS,subvol=/${entry%%:*} 0 0"
   done
   echo "UUID=$esp_file_system_uuid $ESP_DIRECTORY vfat umask=0077 0 2"
-  if [[ $USE_TPM == yes ]]; then
+  if has_home_partition; then
     echo "/dev/mapper/$HOME_MAPPING /home/$USER_NAME btrfs noauto,$HOME_MOUNT_OPTIONS 0 0"
   fi
   if ((SWAP_GIB)); then
@@ -639,7 +669,7 @@ configure_login() {
   for unit in NetworkManager.service greetd.service; do
     run_in_target systemctl is-enabled "$unit" || fail "$unit is not enabled."
   done
-  if [[ $USE_TPM == yes ]]; then
+  if has_home_partition; then
     configure_home
   fi
   echo "-password  optional     pam_oo7.so use_authtok" >>"$TARGET/etc/pam.d/passwd"
@@ -733,7 +763,7 @@ configure_secure_boot() {
     NOTES+=("Secure Boot is not set up: not every boot file is signed. See: $SIGNATURE_CHECK")
     return
   fi
-  if [[ $USE_TPM == yes ]]; then
+  if is_opened_by_tpm; then
     bind_system_to_secure_boot
   fi
   if has_enrolled_keys; then

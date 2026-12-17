@@ -234,7 +234,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*"virtual", "enter", "escape")
             await self.open_item(pilot, "Secure Boot")
             await pilot.press("down", "enter")
-            lines = format_answers(app.answers, COMPUTER).splitlines()
+            lines = format_answers(app.answers).splitlines()
             expected_lines = [
                 "KEYBOARD_LAYOUTS=de,us",
                 "KEYMAP=de",
@@ -294,6 +294,57 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows[install_row - 1], "")
             await pilot.press("up")
             self.assertEqual(app.screen.highlighted_item.name, "Secure Boot")
+
+    async def test_encryption_decides_about_the_partitions(self) -> None:
+        app = self.create_app()
+        async with app.run_test(size=(80, 25)) as pilot:
+            await self.fill_in(pilot)
+            self.assertIn("░ home", app.draw_disk(app.answers.disk_choice, 100, 16).plain)
+            app.answers.swap_gib = 7
+            await self.open_item(pilot, "Encryption")
+            self.assertEqual(self.read_bars(app), ["√ home with your password"])
+            await pilot.press("down", "down", "enter")
+            self.assertEqual((app.answers.encryption.name, app.answers.system_gib), ("password", 499))
+            self.assertNotIn("░ home", app.draw_disk(app.answers.disk_choice, 499, 16).plain)
+            await self.open_item(pilot, "System size")
+            self.assertIn("the swap share one", self.read_screen(app))
+            self.assertNotIn("ESP", self.read_screen(app))
+            await self.open_item(pilot, "User")
+            await pilot.press("enter", "enter", "enter", *"dp", "enter", *"dp", "enter")
+            self.assertIn("ENCRYPTION=password\n", format_answers(app.answers))
+            self.assertIn("DISK_PASSWORD=dp\n", format_answers(app.answers))
+            await self.open_item(pilot, "Encryption")
+            await pilot.press("home", "enter")
+            self.assertEqual((app.answers.encryption.name, app.answers.system_gib), ("home", 100))
+            self.assertEqual(app.answers.swap_gib, 7)
+
+    async def test_disk_that_is_too_small_for_the_encryption_is_given_up(self) -> None:
+        disk = replace(COMPUTER.disks[0], size_bytes=35 * GIB, free_bytes=0)
+        app = self.create_app(replace(COMPUTER, has_tpm=True, disks=(disk,)))
+        async with app.run_test(size=(80, 25)) as pilot:
+            await self.open_item(pilot, "Encryption")
+            await pilot.press("down", "enter")
+            await self.open_item(pilot, "Disk")
+            await pilot.press("enter")
+            self.assertEqual((app.answers.disk_choice.disk, app.answers.system_gib), (disk, 34))
+            await self.open_item(pilot, "Encryption")
+            await pilot.press("home", "enter")
+            self.assertIsNone(app.answers.disk_choice)
+
+    async def test_no_encryption_has_no_recovery_key(self) -> None:
+        app = self.create_app(replace(COMPUTER, has_tpm=False))
+        async with app.run_test(size=(80, 25)) as pilot:
+            self.assertEqual(app.answers.encryption.name, "password")
+            await self.fill_in(pilot)
+            self.assertFalse(app.answers.user_password)
+            await pilot.press("escape")
+            await self.open_item(pilot, "Encryption")
+            self.assertNotIn("itself", self.read_screen(app))
+            await pilot.press("end", "enter")
+            self.assertEqual(app.answers.encryption.name, "none")
+            await self.fill_in(pilot)
+            await self.open_item(pilot, "Install")
+            self.assertIsInstance(app.screen, screens.SummaryScreen)
 
     async def test_eac_kernel_keeps_secure_boot_on(self) -> None:
         app = self.create_app(replace(COMPUTER, is_in_setup_mode=False))
@@ -366,7 +417,7 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
             await self.open_item(pilot, "Disk")
             await pilot.press("enter")
             await self.open_item(pilot, "System size")
-            self.assertIn("Without a TPM 2", self.read_screen(app))
+            self.assertIn("the swap share one", self.read_screen(app))
             await self.open_item(pilot, "User")
             await pilot.press(*"ann", "enter", *"pw", "enter", *"pw", "enter", *"dp", "enter", *"dp", "enter")
             self.assertEqual((app.answers.user_password, app.answers.disk_password), ("pw", "dp"))
@@ -511,7 +562,7 @@ signal.pause()
             await pilot.press(*"pw", "enter")
             await self.open_item(pilot, "Go on")
             self.assertIsInstance(app.screen, screens.SummaryScreen)
-            self.assertIn(f"RECOVERY_KEY={recovery_key}\n", format_answers(app.answers, app.computer))
+            self.assertIn(f"RECOVERY_KEY={recovery_key}\n", format_answers(app.answers))
             self.assertEqual(app.list_steps(), STEPS.resumption)
             await pilot.press("escape")
             await self.open_item(pilot, "Disk")

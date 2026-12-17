@@ -76,21 +76,23 @@ source. The log is `/var/log/install-arch.log`, on the ISO and in the new system
 from the menu goes on when the connection to the terminal is lost.
 
 It installs to a whole disk or into the largest free space of a GPT disk, where it leaves the existing
-partitions as they are. Either needs 41 GiB, 31 GiB without a TPM 2. The system beside it starts from the
-boot menu of the firmware, not from that of systemd-boot. If the installation into free space fails, it
-removes the partitions it added.
+partitions as they are. Either needs 41 GiB, 31 GiB without a home partition. The system beside it starts
+from the boot menu of the firmware, not from that of systemd-boot. If the installation into free space
+fails, it removes the partitions it added.
 
 | Part | Setup |
 |---|---|
 | EFI system partition | 1 GiB on `/efi`, with systemd-boot and a unified kernel image, `EFI/Linux/arch-<kernel>.efi` |
 | Kernel | `linux`, or one of the [others](#kernels) |
-| System partition | LUKS2 with btrfs: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
-| Home partition | LUKS2 with btrfs on the home of the user, the rest of the disk |
+| System partition | btrfs on LUKS2: `@` on `/`, `@log` on `/var/log`, `@pkg` on `/var/cache/pacman/pkg` and `@swap` with the swap file. 100 GiB, or half of a disk smaller than 200 GiB, and 30 GiB at least |
+| Home partition | btrfs on LUKS2, the home of the user on the rest of the disk |
 | Login | the proscenio login screen on greetd |
 | Hibernation | works, except with `linux-hardened` and `linux-cachyos-eac`, when the swap file holds the memory in use, with an NVIDIA card also its video memory |
 | Users | the user is in `wheel` and uses sudo with a password; root is locked unless it gets a password |
 
-Without a TPM 2 there is one LUKS2 partition for everything, with `@home` as another subvolume.
+The table shows the partitions of `home with your password`. The other choices of
+[encryption](#what-the-encryption-protects) have one partition for everything, with `@home` on `/home` as
+another subvolume.
 
 ### Kernels
 
@@ -139,35 +141,43 @@ When the IOMMU is off in the firmware, it says so at the end.
 computer. Do not sign them with `sbctl`, Easy Anti-Cheat then refuses them.
 
 The initramfs and the boot entry are not signed. A thief who has the whole computer can change them, and the
-TPM then opens the system partition to them, even with Secure Boot on. The home stays closed without the
-password, but the hash of the password can be read and tried out.
+TPM then opens to them what it opens without a password, even with Secure Boot on. With
+`home with your password` the home stays closed, but the hash of the password can be read and tried out.
 
 `systemd-boot-cachyos-signed` needs exactly the release of systemd that it was built from. When Arch Linux has a
 newer one, `pacman -Syu` refuses the update until CachyOS has built the boot loader again.
 
 ### What the encryption protects
 
-With a TPM 2 the computer starts as far as the login screen without a question: the TPM opens the system
-partition. The password of the user logs in and, together with the TPM, opens the home. The TPM slows down
-guessing, and a disk taken out of the computer opens with neither.
+| Encryption | `ENCRYPTION` | Partitions beside the ESP | What opens them |
+|---|---|---|---|
+| home with your password | `home` | system and home, both LUKS2 | the TPM 2 the system at the start, the password of the user with the TPM 2 the home at the login |
+| whole disk, opens by itself | `tpm` | one, LUKS2 | the TPM 2 at the start |
+| whole disk, password at every start | `password` | one, LUKS2 | the disk password, which is that of the user unless another one is set |
+| none | `none` | one, not encrypted | nothing is needed |
 
-Without a TPM 2 every start asks for the disk password, which is the password of the user unless another
-one is set, and its strength is what protects a stolen disk.
+The first two need a TPM 2. With one, `home with your password` is the default, without one
+`whole disk, password at every start`.
 
-The recovery key opens both partitions without the password and the TPM: the system at its start, when the
-TPM refuses, and the home at the login screen. It cannot be shown after the installation, so write it
-down and keep it away from the computer.
+| Who has | home with your password | opens by itself | password at every start | none |
+|---|---|---|---|---|
+| the disk alone | reads nothing | reads nothing | has to guess the disk password | reads everything |
+| the whole computer, Secure Boot on, but not with `linux-cachyos-eac` | gets as far as the login screen | gets as far as the login screen | has to guess the disk password | reads everything |
+| the whole computer, Secure Boot off or `linux-cachyos-eac` | reads the system, not the home | reads everything | has to guess the disk password | reads everything |
 
-- **Protected**: the home, until its user logs in, and everything but the EFI system partition when the
-  disk is taken out.
-- **Protected with Secure Boot only**, and not with `linux-cachyos-eac`: the system partition of a stolen
-  computer, with the programs, the logs, the saved Wi-Fi passwords, the hash of the password and the swap
-  file. Without Secure Boot a thief can start something else that asks the TPM for its key, and can replace the boot files with ones that
-  record the password.
-- **Hibernated**: the swap file holds the memory, with the key of an open home in it, and opens with the
-  TPM alone. Shut the computer down or log out where that matters.
+- **The system partition** has the programs, the logs, the saved Wi-Fi passwords, the hash of the password and
+  the swap file. Without Secure Boot a thief can start something else that asks the TPM for its key. The
+  TPM slows down guessing the password of the home, but the hash of it can be tried out at full speed.
+- **Replaced boot files**: without Secure Boot, and with `linux-cachyos-eac` even with it, someone who had the
+  computer for a while can leave boot files there that record the password.
+- **Hibernated**: the swap file holds the memory, with the key of an open home in it, and opens with the rest of
+  the system. Where the TPM does that, shut the computer down or log out where it matters.
 - **Not protected while running or asleep**: the keys of the open partitions are in memory. The lock screen
   guards the session, not the keys.
+
+The recovery key opens every encrypted partition without the password and the TPM: the disk at the start,
+when the TPM refuses, and the home at the login screen. It cannot be shown after the installation, so write
+it down and keep it away from the computer.
 
 The home is opened by `pam_proscenio_home.so` in `/etc/pam.d/greetd`, `/etc/pam.d/login` and
 `/etc/pam.d/passwd`, which also moves it to a new password. pacman keeps these edited files on an update
@@ -177,20 +187,21 @@ merging it, and remove them before removing proscenio.
 The kernel parameters are in `/etc/kernel/cmdline`, for `linux-cachyos-eac` in the `options` line of
 `/boot/loader/entries/linux-cachyos-eac.conf` instead.
 
-The system partition is pinned to its volume key by the parameter `fixate-volume-key=`, so that the TPM opens
-nothing after someone has put another partition in its place. After `cryptsetup reencrypt` the value is
-another one.
+A partition that the TPM opens by itself is pinned to its volume key by the parameter `fixate-volume-key=`,
+so that the TPM opens nothing after someone has put another partition in its place. After
+`cryptsetup reencrypt` the value is another one.
 
-Discards stay off: the SSD is not told which blocks are free, since that would show an attacker how full
-the disk is. To turn them on for the system, edit the kernel parameters and run `sudo mkinitcpio -P`: with
-a TPM, append `,discard` to the value of `rd.luks.options`, and without one, add
-`rd.luks.options=discard`.
+Discards stay off on an encrypted disk: the SSD is not told which blocks are free, since that would show an
+attacker how full the disk is. To turn them on for the system, edit the kernel parameters and run
+`sudo mkinitcpio -P`: append `,discard` to the value of `rd.luks.options`, or add `rd.luks.options=discard` where
+there is none. Without encryption btrfs turns them on by itself.
 
 ### Encrypt an installed Arch Linux in place
 
 On the same menu a disk with an installed Arch Linux also offers `encrypt in place`. It gives that system
-the partitions, the encryption and the login described above and keeps its packages, settings and files.
-Copy the files you cannot lose to another disk first, and detach that disk if it is a clone.
+the partitions and the login described above, with `home with your password`, and keeps its packages,
+settings and files. Copy the files you cannot lose to another disk first, and detach that disk if it is a
+clone.
 
 Everything else is refused with the reason:
 
@@ -248,12 +259,14 @@ firmware is in setup mode, it enrolls the keys together with Microsoft's. Otherw
 
 1. Delete the Secure Boot keys in the firmware settings, which puts it into setup mode.
 2. Run `sudo sbctl enroll-keys --microsoft` in the new system, with `--custom` added for
-   `linux-cachyos-eac`. Reboot and turn Secure Boot on in the firmware if it is still off. If `sbctl` names immutable files, run `sudo chattr -i` on them first.
+   `linux-cachyos-eac`. Reboot and turn Secure Boot on in the firmware if it is still off. If `sbctl` names
+   immutable files, run `sudo chattr -i` on them first.
 
-With a TPM 2, `secure-boot-binding.service` then binds the key of the system partition to PCR 7, the state
-of Secure Boot, at the first start with Secure Boot on. From then on the TPM refuses the key when Secure
-Boot is off or its keys change, and the start asks for the recovery key. After a wanted change, such as an
-update of the firmware or of its list of revoked boot loaders, bind it again with the recovery key:
+When the TPM opens the system, `secure-boot-binding.service` then binds the key of the system partition to
+PCR 7, the state of Secure Boot, at the first start with Secure Boot on. From then on the TPM refuses the
+key when Secure Boot is off or its keys change, and the start asks for the recovery key. After a wanted
+change, such as an update of the firmware or of its list of revoked boot loaders, bind it again with the
+recovery key:
 
 ```bash
 sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --tpm2-public-key= --tpm2-pcrlock= \

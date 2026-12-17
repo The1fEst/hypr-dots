@@ -96,16 +96,19 @@ class MenuScreen(Screen):
             missing_items = rules.find_missing_items(app.answers)
             if missing_items:
                 return create_text(f"Still missing: {', '.join(missing_items)}.")
-            text = "Shows the recovery key and a summary before anything is changed."
-            if app.answers.disk_choice.is_started:
-                text = "Shows a summary before anything is changed."
+            text = "Shows a summary before anything is changed."
+            if app.answers.has_new_recovery_key:
+                text = "Shows the recovery key and a summary before anything is changed."
             if app.blocking_network_error:
                 text = f"{app.blocking_network_error}\n\nEnter checks the network again."
             return create_text(text)
         if item.name == "Secure Boot":
             return create_text(app.explain_secure_boot())
-        if item.name == "System size" and not app.computer.has_tpm:
-            return create_text("Without a TPM 2 the system, the home and the swap share one encrypted partition.")
+        if item.name == "System size" and not app.answers.encryption.has_home_partition:
+            return create_text(
+                "The system, the home and the swap share one partition. A partition of its own for the home comes with "
+                "the encryption of the home with your password, which needs a TPM 2."
+            )
         choice = app.answers.disk_choice
         explanation = app.explain_swap() if item.name == "Swap" else item.explanation
         if item.name in ("System size", "Swap") and choice is None:
@@ -114,7 +117,10 @@ class MenuScreen(Screen):
 
     def create_drawings(self, item: Item) -> list[Static]:
         answers = self.app.answers
-        if item.name not in ("System size", "Swap", "Disk") or answers.disk_choice is None:
+        names = ["Disk", "Swap"]
+        if answers.encryption.has_home_partition:
+            names.append("System size")
+        if item.name not in names or answers.disk_choice is None:
             return []
         drawing = self.app.draw_disk(answers.disk_choice, answers.system_gib, answers.swap_gib)
         return [Static(drawing)] if drawing else []
@@ -149,13 +155,12 @@ class MenuScreen(Screen):
             if app.blocking_network_error:
                 app.repeat_network_check()
             elif not rules.find_missing_items(app.answers):
-                is_started = app.answers.disk_choice.is_started
-                app.push_screen(SummaryScreen() if is_started else RecoveryKeyScreen())
+                app.push_screen(RecoveryKeyScreen() if app.answers.has_new_recovery_key else SummaryScreen())
             return
         needs_disk = item.editor in (SystemSizeEditor, SwapEditor)
         if needs_disk and app.answers.disk_choice is None:
             return
-        if item.editor is SystemSizeEditor and not app.computer.has_tpm:
+        if item.editor is SystemSizeEditor and not app.answers.encryption.has_home_partition:
             return
         pane = self.query_one("#pane")
         await pane.remove_children()

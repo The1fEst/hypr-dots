@@ -14,7 +14,7 @@ from textual.scrollbar import ScrollBar
 from textual.widgets import Static
 
 import answers as rules
-from answers import Answers, Computer, DiskChoice
+from answers import Answers, Computer, DiskChoice, Encryption
 from backend import Backend, BackendError, Installation, Step, StepCatalog
 from catalog import (
     KeymapRow,
@@ -96,6 +96,7 @@ class InstallerApp(App[ExitAction]):
         self.glyphs = glyphs
         self.answers = Answers(
             video_drivers=list(computer.video_drivers),
+            wanted_encryption=rules.list_encryptions(computer.has_tpm)[0],
             wants_secure_boot=computer.is_in_setup_mode,
             recovery_key=rules.create_recovery_key(),
         )
@@ -141,8 +142,7 @@ class InstallerApp(App[ExitAction]):
 
     @property
     def is_conversion(self) -> bool:
-        choice = self.answers.disk_choice
-        return choice is not None and choice.is_installed
+        return self.answers.is_conversion
 
     @property
     def has_enrolled_keys(self) -> bool:
@@ -179,18 +179,12 @@ class InstallerApp(App[ExitAction]):
         return not self.is_conversion and self.answers.kernel.is_for_anti_cheat
 
     def explain_secure_boot(self) -> str:
-        reason = (
-            "Without Secure Boot a thief who has the whole computer can read the system partition and try out "
-            "passwords on the hash of yours."
-        )
-        if not self.computer.has_tpm:
-            reason = "Secure Boot keeps others from replacing the boot files that ask for the disk password."
+        reason = self.answers.encryption.secure_boot_reason
         if self.needs_secure_boot:
             reason = (
                 f"The kernel {self.answers.kernel.name} needs Secure Boot, so it stays on. CachyOS signs the kernel "
-                "and the boot loader, but nothing signs the initramfs and the boot entry. A thief who has the whole "
-                "computer can change them and then gets everything that the TPM opens without a password. They can "
-                "also be made to record a password that is typed at the start."
+                "and the boot loader, but nothing signs the initramfs and the boot entry. "
+                f"{self.answers.encryption.unsigned_boot_risk}"
             )
         if self.has_enrolled_keys:
             return f"{reason}\n\nThe firmware has the keys of this system, so its boot files stay signed."
@@ -217,7 +211,7 @@ class InstallerApp(App[ExitAction]):
     def choose_sizes(self, choice: DiskChoice) -> tuple[int, int]:
         if choice == self.answers.disk_choice:
             return self.answers.system_gib, self.answers.swap_gib
-        return rules.choose_sizes(choice, self.computer.memory_gib, self.computer.has_tpm)
+        return rules.choose_sizes(choice, self.computer.memory_gib, self.answers.wanted_encryption)
 
     def describe_erasure(self, choice: DiskChoice) -> Text:
         disk = choice.disk
@@ -283,7 +277,7 @@ class InstallerApp(App[ExitAction]):
         parts = [("ESP", rules.ESP_GIB), ("system", system_gib)]
         if choice.is_installed:
             parts = [("home", choice.volume_gib - system_gib), ("system", system_gib)]
-        elif self.computer.has_tpm:
+        elif self.answers.wanted_encryption.has_home_partition:
             parts.append(("home", choice.volume_gib - system_gib))
         bar = rules.draw_bar(parts, BAR_WIDTH, self.glyphs.bar)
         rows = [
@@ -297,7 +291,7 @@ class InstallerApp(App[ExitAction]):
             self.exit(ExitAction.PRINT_COMMANDS)
             return
         if self.installation is None:
-            self.installation = self.backend.install(rules.format_answers(self.answers, self.computer))
+            self.installation = self.backend.install(rules.format_answers(self.answers))
             self.switch_screen(ProgressScreen(self.installation, self.list_steps()))
 
     def finish_installation(self, installation: Installation, return_code: int) -> None:
@@ -316,15 +310,28 @@ class InstallerApp(App[ExitAction]):
         self.call_from_thread(self.replace_computer, computer)
 
     def replace_computer(self, computer: Computer) -> None:
-        answers = self.answers
-        choice = answers.disk_choice
         self.computer = computer
         self.installation = None
         self.installation_code = 0
+        encryptions = rules.list_encryptions(computer.has_tpm)
+        if self.answers.wanted_encryption not in encryptions:
+            self.answers.wanted_encryption = encryptions[0]
+        self.update_disk_choice()
+        self.pop_screen()
+
+    def replace_encryption(self, encryption: Encryption) -> None:
+        self.answers.wanted_encryption = encryption
+        self.update_disk_choice()
+
+    def update_disk_choice(self) -> None:
+        answers = self.answers
+        choice = answers.disk_choice
+        if choice is None:
+            return
         answers.disk_choice = next(
             (
                 offered_choice
-                for offered_choice in rules.list_disk_choices(computer)
+                for offered_choice in rules.list_disk_choices(self.computer, answers.wanted_encryption)
                 if (offered_choice.disk.name, offered_choice.is_whole, offered_choice.is_installed)
                 == (choice.disk.name, choice.is_whole, choice.is_installed)
                 and not (offered_choice.is_installed and offered_choice.disk.system.reason)
@@ -332,12 +339,13 @@ class InstallerApp(App[ExitAction]):
             None,
         )
         if answers.disk_choice and answers.system_gib not in rules.find_system_size_range(
-            answers.disk_choice, answers.swap_gib, computer.has_tpm
+            answers.disk_choice, answers.swap_gib, answers.wanted_encryption
         ):
-            answers.system_gib, answers.swap_gib = rules.choose_sizes(
-                answers.disk_choice, computer.memory_gib, computer.has_tpm
+            answers.system_gib, swap_gib = rules.choose_sizes(
+                answers.disk_choice, self.computer.memory_gib, answers.wanted_encryption
             )
-        self.pop_screen()
+            if answers.swap_gib not in rules.find_swap_size_range(answers.disk_choice, answers.system_gib):
+                answers.swap_gib = swap_gib
 
     def action_interrupt(self) -> None:
         progress = next((screen for screen in self.screen_stack if isinstance(screen, ProgressScreen)), None)
@@ -390,7 +398,7 @@ def main() -> int:
         return 1
     action = app.run()
     if action is ExitAction.PRINT_COMMANDS:
-        return backend.print_commands(rules.format_answers(app.answers, app.computer))
+        return backend.print_commands(rules.format_answers(app.answers))
     if action is ExitAction.RESTART:
         return subprocess.run(["systemctl", "reboot"], check=False).returncode
     return app.return_code or app.installation_code
