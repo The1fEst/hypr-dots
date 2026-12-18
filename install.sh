@@ -35,8 +35,6 @@ MANAGED=(
   .config/kitty
   .config/starship.toml
   .config/systemd/user/hypridle.service
-  .config/systemd/user/hyprland-session.target
-  .config/systemd/user/proscenio.service
   .config/xdg-desktop-portal/hyprland-portals.conf
   .local/bin/xdg-open
 )
@@ -82,7 +80,6 @@ RETIRED_UNITS=(
 UNITS=(
   hypridle.service
   oo7-daemon.service
-  proscenio.service
 )
 
 GNOME_KEYRING_UNITS=(
@@ -331,6 +328,18 @@ mask_gnome_keyring() {
   systemctl --user mask "${GNOME_KEYRING_UNITS[@]}" || true
 }
 
+retire_user_unit_copy() {
+  local unit=$1
+  local path=.config/systemd/user/$unit
+  [[ -e /usr/lib/systemd/user/$unit ]] || return 0
+  if [[ -e $HOME/$path || -L $HOME/$path ]]; then
+    [[ -L $HOME/$path ]] || back_up "$path"
+    rm -f "$HOME/$path"
+    echo "removed ~/$path"
+  fi
+  rm -f "$HOME/.config/systemd/user/hyprland-session.target.wants/$unit"
+}
+
 retire() {
   local path unit
   for unit in "${RETIRED_UNITS[@]}"; do
@@ -338,6 +347,8 @@ retire() {
       systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
     fi
   done
+  retire_user_unit_copy proscenio.service
+  retire_user_unit_copy hyprland-session.target
   for path in "${RETIRED_PATHS[@]}"; do
     if [[ -e $HOME/$path || -L $HOME/$path ]]; then
       rm -f "$HOME/$path"
@@ -616,14 +627,6 @@ login() {
   fi
 }
 
-install_shell_alone() {
-  local changed_count=0
-  install_shell
-  copy .config/systemd/user/proscenio.service
-  systemctl --user daemon-reload
-  systemctl --user enable proscenio.service
-}
-
 ask_choice() {
   local question=$1
   local default=$2
@@ -670,7 +673,7 @@ install_interactively() {
     echo "Installs the shell, mayido, the hypr-dots package and its configs, and sets up the system."
     echo "Configs that differ are backed up under $STATE/backup."
   else
-    echo "Installs the shell's package and its user unit."
+    echo "Installs the shell's package."
   fi
   echo "Login: $login_mode. Fish as the login shell: $should_use_fish."
   [[ $(ask_choice "Continue" yes yes no) == yes ]] || exit 0
@@ -681,7 +684,7 @@ install_interactively() {
     configs
     system
   else
-    install_shell_alone
+    install_shell
   fi
   if [[ $should_use_fish == yes ]]; then
     sudo pacman -S --needed --noconfirm fish

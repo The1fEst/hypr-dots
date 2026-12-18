@@ -23,7 +23,7 @@ without further questions:
 
 | Question | Answers |
 |---|---|
-| What to install | `dots`: the shell with these configs and the apps they use. `shell`: the shell's package and its user unit `proscenio.service`, without the other configs |
+| What to install | `dots`: the shell with these configs and the apps they use. `shell`: the shell's package, without the other configs |
 | How to log in | `proscenio`: the shell's own login screen on greetd asks for the password, which also unlocks the keyring if one is installed, as `dots` does. `keep`: the login stays as it is, the default when a display manager is enabled |
 | Make fish the login shell | `yes` or `no` |
 
@@ -354,7 +354,7 @@ shell's settings changes and removes them. proscenio's
 [documentation](https://github.com/The1fEst/proscenio/blob/main/docs/docs/shortcuts.md#default-keys)
 lists the keys.
 
-The session's units are `proscenio` and `hypridle`, both wanted by `hyprland-session.target`, and
+The session's units are `proscenio`, which the shell's package wants from `hyprland-session.target`, and `hypridle`, wanted by the same target, and
 `oo7-daemon`, wanted by `default.target`.
 
 ## Keyring
