@@ -94,9 +94,8 @@ under Applications.
 The shell writes what its settings change into `~/.config/hypr/settings/`, which `hyprland.lua`
 loads last. The shell writes the Super and Super + Alt number-key binds and the Ctrl + Super arrow
 binds of the focused display's group of workspaces into `settings/binds.lua`, so this config binds
-none of them. Gamescope opens on the display chosen as Main display in the shell's Settings →
-Displays, which `settings/displays.lua` holds as `WAYLANDDRV_PRIMARY_MONITOR`. Which windows are
-games and where they open is set in the shell's Settings → Apps → Games.
+none of them. Which windows are games and where they open is set in the shell's Settings → Apps →
+Games.
 
 The keys of the shell's own features, such as its panels, search, screenshots and recording, volume,
 media, brightness, the keyboard layout, the lock screen and its settings, are not in this config
