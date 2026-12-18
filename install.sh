@@ -10,20 +10,6 @@ SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packagi
 SHELL_PACKAGE=$HOME/.cache/proscenio/package
 MAYIDO_REPOSITORY=https://github.com/The1fEst/mayido.git
 MAYIDO_CHECKOUT=$HOME/.cache/mayido/source
-PAM_DIRECTORY=/etc/pam.d
-PAM_VENDOR_DIRECTORY=/usr/lib/pam.d
-OO7_PAM_MODULE=/usr/lib/security/pam_oo7.so
-GNOME_KEYRING_PAM_LINE='^[^#]*pam_gnome_keyring\.so'
-OPTIONAL_GNOME_KEYRING_PAM_LINE='^[[:space:]]*-?(auth|password|session)[[:space:]]+optional[[:space:]]+([^[:space:]#]*/)?pam_gnome_keyring\.so([[:space:]]|$)'
-SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
-GREETER_FILES=/usr/share/proscenio/greeter
-GREETD_CONFIG=/etc/greetd/config.toml
-GREETER_DROP_IN=/etc/systemd/system/greetd.service.d/proscenio.conf
-PACKAGED_GREETER_DROP_IN=/usr/lib/systemd/system/greetd.service.d/proscenio.conf
-GREETER_TARGETS=(
-  "greetd.toml $GREETD_CONFIG"
-  "tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf"
-)
 DISPLAY_MANAGER=/etc/systemd/system/display-manager.service
 
 MANAGED=(
@@ -82,29 +68,16 @@ UNITS=(
   oo7-daemon.service
 )
 
-GNOME_KEYRING_UNITS=(
-  gnome-keyring-daemon.service
-  gnome-keyring-daemon.socket
-)
-
 usage() {
-  echo "usage: $0 [all|packages|configs|system|shell|login|update|diff]"
-  echo "  without arguments, in a terminal: asks what to install and how to log in"
+  echo "usage: $0 [all|packages|configs|system|shell|update|diff]"
+  echo "  without arguments, in a terminal: asks what to install"
   echo "  all       packages, configs, system and shell, without questions"
-  echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package;"
-  echo "            removes gnome-keyring unless another package or PAM needs it"
-  echo "  configs   copies the configs in home/ into \$HOME, enables the session units, masks"
-  echo "            those of gnome-keyring if it is installed"
-  echo "  system    groups, services, default apps, GTK and Qt settings, fonts, unlocking the"
-  echo "            oo7 keyring at login through PAM"
+  echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package"
+  echo "  configs   copies the configs in home/ into \$HOME, enables the session units"
+  echo "  system    services, default apps, GTK and Qt settings, fonts"
   echo "  shell     makes fish the login shell"
-  echo "  login     makes the proscenio login screen on greetd ask for the password, in place of"
-  echo "            the display manager in use, and lets the login unlock the oo7 keyring"
   echo "  update    rebuilds the meta package when the installed one is not the version"
-  echo "            pkg/hypr-dots builds, sets up the oo7 keyring in PAM as system does,"
-  echo "            removes gnome-keyring as packages does, runs configs, then updates the"
-  echo "            greetd config, tmpfiles file and greetd drop-in of the proscenio login"
-  echo "            screen if it is in use"
+  echo "            pkg/hypr-dots builds, then runs configs"
   echo "  diff      shows how the configs in \$HOME differ from home/"
 }
 
@@ -166,28 +139,6 @@ remove_fork_packages() {
   fi
 }
 
-remove_gnome_keyring() {
-  pacman -Q gnome-keyring >/dev/null 2>&1 || return 0
-  if ! pacman -Rp gnome-keyring >/dev/null 2>&1; then
-    echo "gnome-keyring stays installed, another package requires it"
-    return
-  fi
-  if { sudo grep -hsE "$GNOME_KEYRING_PAM_LINE" "$PAM_DIRECTORY"/* "$PAM_VENDOR_DIRECTORY"/* || true; } |
-    grep -vE "$OPTIONAL_GNOME_KEYRING_PAM_LINE" >/dev/null; then
-    echo "gnome-keyring stays installed, a PAM rule that is not optional uses it"
-    return
-  fi
-  if ! systemctl --user enable oo7-daemon.service; then
-    echo "gnome-keyring stays installed, oo7-daemon.service could not be enabled"
-    return
-  fi
-  if sudo pacman -R --noconfirm gnome-keyring; then
-    systemctl --user unmask "${GNOME_KEYRING_UNITS[@]}" || true
-  else
-    echo "could not remove gnome-keyring"
-  fi
-}
-
 is_meta_package_outdated() {
   local installed wanted
   installed=$(pacman -Q hypr-dots 2>/dev/null | cut -d' ' -f2) || true
@@ -203,11 +154,8 @@ update() {
     install_depends "$REPO/pkg/hypr-dots"
     build_pkgbuild "$REPO/pkg/hypr-dots"
   fi
-  add_oo7_to_pam
-  remove_gnome_keyring
   remove_google_sans_copies
   configs
-  update_greeter_files
 }
 
 install_shell() {
@@ -223,7 +171,6 @@ packages() {
   install_depends "$REPO/pkg/hypr-dots"
   remove_fork_packages
   build_pkgbuild "$REPO/pkg/hypr-dots"
-  remove_gnome_keyring
 }
 
 generated_names() {
@@ -322,12 +269,6 @@ enable_units() {
   systemctl --user enable "${installed_units[@]}"
 }
 
-mask_gnome_keyring() {
-  systemctl --user cat oo7-daemon.service >/dev/null 2>&1 || return 0
-  pacman -Q gnome-keyring >/dev/null 2>&1 || return 0
-  systemctl --user mask "${GNOME_KEYRING_UNITS[@]}" || true
-}
-
 retire_user_unit_copy() {
   local unit=$1
   local path=.config/systemd/user/$unit
@@ -369,7 +310,6 @@ configs() {
   done
   retire
   enable_units
-  mask_gnome_keyring
   if pgrep -x Hyprland >/dev/null; then
     hyprctl reload >/dev/null || true
   fi
@@ -465,57 +405,7 @@ remove_google_sans_copies() {
   done
 }
 
-back_up_system_file() {
-  local path=$1
-  mkdir -p "$(dirname "$BACKUP$path")"
-  sudo cp -a "$path" "$BACKUP$path"
-  echo "backed up $path to $BACKUP$path"
-}
-
-add_oo7_to_pam() {
-  [[ -e $OO7_PAM_MODULE ]] || return 0
-  # A numeric control such as [success=1 default=ignore] skips that many lines, those of included
-  # files too, so adding a line can make it land on another rule.
-  local jump_or_continuation='^[^#]*\[[^]#]*=[[:space:]]*[0-9]|\\$'
-  local include_line='^[^#]*[[:space:]@]include[[:space:]]+'
-  local file files_with_jump_and_include temporary_file
-  local files=()
-  local pam_files=("$PAM_DIRECTORY"/* "$PAM_VENDOR_DIRECTORY"/*)
-  files_with_jump_and_include=$(sudo grep -lsE "$jump_or_continuation" "${pam_files[@]}" |
-    sudo xargs -rd '\n' grep -lE "$include_line") || true
-  mapfile -t files < <(sudo grep -lsE "$GNOME_KEYRING_PAM_LINE" "$PAM_DIRECTORY"/*)
-  for file in "${files[@]}"; do
-    if sudo grep -q 'pam_oo7\.so' "$file"; then
-      continue
-    fi
-    if [[ -L $file ]] ||
-      sudo grep -E "$GNOME_KEYRING_PAM_LINE" "$file" | grep -vE "$OPTIONAL_GNOME_KEYRING_PAM_LINE" >/dev/null ||
-      sudo grep -qE "$jump_or_continuation" "$file" ||
-      { [[ -n $files_with_jump_and_include ]] &&
-        sudo grep -qsE "$include_line([^[:space:]]*/)?$(basename "$file")([[:space:]]|$)" "${pam_files[@]}"; }; then
-      echo "left $file alone, add pam_oo7.so to it by hand"
-      continue
-    fi
-    back_up_system_file "$file"
-    temporary_file=$(sudo mktemp "$(dirname "$file")/.hypr-dots.XXXXXX")
-    if sudo cp -a "$file" "$temporary_file" &&
-      sudo sed -i -E "\%$OPTIONAL_GNOME_KEYRING_PAM_LINE%{p;s/pam_gnome_keyring\.so/pam_oo7.so/}" "$temporary_file" &&
-      sudo sync "$temporary_file" &&
-      sudo mv -fT "$temporary_file" "$file"; then
-      echo "added pam_oo7.so to $file"
-    else
-      sudo rm -f "$temporary_file"
-      echo "could not add pam_oo7.so to $file"
-    fi
-  done
-}
-
 system() {
-  if ! getent group i2c >/dev/null; then
-    sudo groupadd i2c
-  fi
-  sudo usermod -aG video,i2c "$(whoami)"
-  echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf >/dev/null
   sudo systemctl enable --now mayidod.service
   sudo systemctl enable --now bluetooth
   if network_managed_elsewhere; then
@@ -528,7 +418,6 @@ system() {
   gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
   kwriteconfig6 --file kdeglobals --group KDE --key widgetStyle Darkly
   remove_google_sans_copies
-  add_oo7_to_pam
 }
 
 shell() {
@@ -538,93 +427,6 @@ shell() {
 fail() {
   echo "$*" >&2
   exit 1
-}
-
-install_greeter_file() {
-  local source=$GREETER_FILES/$1
-  local target=$2
-  if [[ -e $target ]] && ! cmp -s "$source" "$target"; then
-    back_up_system_file "$target"
-  fi
-  sudo install -Dm644 "$source" "$target"
-}
-
-install_greeter_files() {
-  local entry
-  for entry in "${GREETER_TARGETS[@]}"; do
-    install_greeter_file "${entry% *}" "${entry#* }"
-  done
-}
-
-update_greeter_files() {
-  [[ -d $GREETER_FILES ]] &&
-    grep -qsE "^[[:space:]]*command[[:space:]]*=.*$GREETER_FILES/" "$GREETD_CONFIG" || return 0
-  local entry name target
-  for entry in "${GREETER_TARGETS[@]}"; do
-    name=${entry% *}
-    target=${entry#* }
-    [[ -f $GREETER_FILES/$name ]] && ! cmp -s "$GREETER_FILES/$name" "$target" || continue
-    install_greeter_file "$name" "$target"
-    echo "updated $target, the login screen uses it from the next boot"
-  done
-  remove_greeter_drop_in
-}
-
-remove_greeter_drop_in() {
-  [[ -e $PACKAGED_GREETER_DROP_IN && -e $GREETER_DROP_IN ]] || return 0
-  back_up_system_file "$GREETER_DROP_IN"
-  sudo rm "$GREETER_DROP_IN"
-  sudo rmdir --ignore-fail-on-non-empty "$(dirname "$GREETER_DROP_IN")"
-  sudo systemctl daemon-reload
-  echo "removed $GREETER_DROP_IN, the package of the shell provides the drop-in"
-}
-
-add_oo7_to_greetd() {
-  local file=$PAM_DIRECTORY/greetd
-  local temporary_file
-  if [[ ! -e $OO7_PAM_MODULE ]] || sudo grep -qE '^[^#]*pam_(oo7|gnome_keyring)\.so' "$file"; then
-    return
-  fi
-  back_up_system_file "$file"
-  temporary_file=$(sudo mktemp "$PAM_DIRECTORY/.hypr-dots.XXXXXX")
-  if sudo cp -a "$file" "$temporary_file" &&
-    printf '%s\n' '-auth      optional     pam_oo7.so' '-session   optional     pam_oo7.so auto_start' |
-    sudo tee -a "$temporary_file" >/dev/null &&
-    sudo sync "$temporary_file" &&
-    sudo mv -fT "$temporary_file" "$file"; then
-    echo "added pam_oo7.so to $file"
-  else
-    sudo rm -f "$temporary_file"
-    echo "could not add pam_oo7.so to $file"
-  fi
-}
-
-login() {
-  local current_unit
-  ((EUID)) || fail "run this as the user who logs in, not as root"
-  [[ -d $GREETER_FILES ]] || fail "the installed proscenio has no login screen, update it first"
-  sudo pacman -S --needed --noconfirm greetd
-  install_greeter_files
-  remove_greeter_drop_in
-  sudo systemd-tmpfiles --create /etc/tmpfiles.d/proscenio-greeter.conf
-  add_oo7_to_pam
-  add_oo7_to_greetd
-  current_unit=$(basename "$(readlink "$DISPLAY_MANAGER")")
-  if [[ -n $current_unit && $current_unit != greetd.service ]]; then
-    if sudo systemctl disable "$current_unit"; then
-      echo "disabled $current_unit, its package and settings stay"
-    fi
-  fi
-  if ! sudo systemctl enable greetd.service; then
-    if [[ $current_unit == greetd.service ]] ||
-      { [[ -n $current_unit ]] && sudo systemctl enable "$current_unit"; }; then
-      fail "greetd.service could not be enabled, the login stays as it is"
-    fi
-    fail "greetd.service could not be enabled, and no display manager is enabled now"
-  fi
-  if grep -qsE '^[[:space:]]*(lock\.)?launchOnStartup[[:space:]]*=[[:space:]]*true' "$SHELL_CONFIG"; then
-    echo "lock.launchOnStartup is on in $SHELL_CONFIG: turn it off, or the session asks for the password again"
-  fi
 }
 
 ask_choice() {
@@ -654,18 +456,10 @@ keep_sudo_authenticated() {
 }
 
 install_interactively() {
-  local edition login_mode should_use_fish
+  local edition should_use_fish
   ((EUID)) || fail "run this as the user who gets the desktop, not as root"
   echo "dots is the shell with the hypr-dots configs and the apps they use, shell is the shell alone."
   edition=$(ask_choice "What to install" dots dots shell)
-  echo "proscenio is the shell's own login screen, which always asks for the password."
-  if [[ -e $DISPLAY_MANAGER ]]; then
-    echo "It replaces $(basename "$(readlink "$DISPLAY_MANAGER")"), an automatic login included. keep changes nothing."
-    login_mode=$(ask_choice "How to log in" keep proscenio keep)
-  else
-    echo "keep leaves the text login."
-    login_mode=$(ask_choice "How to log in" proscenio proscenio keep)
-  fi
   should_use_fish=$(ask_choice "Make fish the login shell" yes yes no)
 
   echo
@@ -675,7 +469,7 @@ install_interactively() {
   else
     echo "Installs the shell's package."
   fi
-  echo "Login: $login_mode. Fish as the login shell: $should_use_fish."
+  echo "Fish as the login shell: $should_use_fish."
   [[ $(ask_choice "Continue" yes yes no) == yes ]] || exit 0
 
   keep_sudo_authenticated
@@ -690,14 +484,13 @@ install_interactively() {
     sudo pacman -S --needed --noconfirm fish
     shell
   fi
-  if [[ $login_mode != keep ]]; then
-    login
-  fi
   if [[ -e $DISPLAY_MANAGER ]]; then
     echo "Done. Reboot to start the desktop."
   else
     echo "Done. No display manager is enabled. After a reboot, log in and run start-hyprland."
   fi
+  echo "The login screen, the keyring and the brightness of monitors are set up in proscenio's"
+  echo "Settings, System, Optional features."
 }
 
 case ${1:-} in
@@ -714,7 +507,7 @@ case ${1:-} in
     system
     shell
     ;;
-  packages | configs | system | shell | login | update)
+  packages | configs | system | shell | update)
     "$1"
     ;;
   diff)
