@@ -166,7 +166,10 @@ install_shell() {
 }
 
 packages() {
-  install_shell
+  install_paru
+  if ! pacman -Q fEst-proscenio >/dev/null 2>&1; then
+    install_shell
+  fi
   install_mayido
   install_depends "$REPO/pkg/hypr-dots"
   remove_fork_packages
