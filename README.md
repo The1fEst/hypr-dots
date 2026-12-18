@@ -40,11 +40,11 @@ In the clone, each step also runs on its own, and running one again is safe:
 |---|---|
 | `./install.sh all` | runs `packages`, `configs`, `system` and `shell` without questions |
 | `./install.sh packages` | installs `paru` if it is missing, builds and installs the shell from proscenio's `packaging/PKGBUILD`, mayido from `packaging/arch` of its clone in `~/.cache/mayido/source`, and the `hypr-dots` meta package from `pkg/`, which also makes `prefer-dark` the system's default color scheme, removes the `illogical-impulse-*` packages it replaces, and removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it |
-| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units, masks the user units of `gnome-keyring` if it is installed, and registers the clone with the shell for updates |
-| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, adds `pam_oo7.so` to the PAM files as `system` does, removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, runs `configs`, then, when `/etc/greetd/config.toml` starts the proscenio login screen, replaces it, `/etc/tmpfiles.d/proscenio-greeter.conf` and `/etc/systemd/system/greetd.service.d/proscenio.conf` after a backup when they differ from the files of the shell's package, and reloads systemd after the drop-in |
+| `./install.sh configs` | copies the configs in `home/` into `$HOME`, enables the session's user units, masks the user units of `gnome-keyring` if it is installed, and records the installed commit in `~/.local/state/hypr-dots/installed-commit` |
+| `./install.sh update` | rebuilds and installs the `hypr-dots` meta package when the installed one is not the `pkgver-pkgrel` of `pkg/hypr-dots/PKGBUILD`, adds `pam_oo7.so` to the PAM files as `system` does, removes `gnome-keyring` unless another package or a PAM rule that is not `optional` needs it, removes the Google Sans copies in `~/.local/share/fonts` once the shell's package has installed them, runs `configs`, then, when `/etc/greetd/config.toml` starts the proscenio login screen, replaces it and `/etc/tmpfiles.d/proscenio-greeter.conf` after a backup when they differ from the files of the shell's package, and, when the shell's package provides `/usr/lib/systemd/system/greetd.service.d/proscenio.conf`, removes `/etc/systemd/system/greetd.service.d/proscenio.conf` after a backup and reloads systemd |
 | `./install.sh system` | adds the user to `video` and `i2c`, loads `i2c-dev`, enables `mayidod.service`, Bluetooth and NetworkManager, sets the default apps, the GTK font and dark scheme and the Darkly Qt style, does the same Google Sans removal, and adds `pam_oo7.so` to the PAM files that use `pam_gnome_keyring.so` |
 | `./install.sh shell` | makes fish the login shell, which kitty starts |
-| `./install.sh login` | installs greetd, copies the files of the login screen from `/usr/share/proscenio/greeter` to `/etc` after a backup of those that differ, adds `pam_oo7.so` to the PAM files as `system` does and to that of greetd, disables the display manager in use and enables greetd |
+| `./install.sh login` | installs greetd, copies the files of the login screen from `/usr/share/proscenio/greeter` to `/etc` after a backup of those that differ, removes the `/etc` copy of the greetd drop-in when the shell's package provides it, adds `pam_oo7.so` to the PAM files as `system` does and to that of greetd, disables the display manager in use and enables greetd |
 | `./install.sh diff` | shows how the configs in `$HOME` differ from `home/` |
 
 The shell's PKGBUILD is downloaded into `~/.cache/proscenio/package` and builds `main` of
@@ -389,15 +389,14 @@ instead of letting xdg-open's fallback start a browser. Everything else goes to 
 
 ## Updates
 
-The shell lists hypr-dots on Settings → System → Updates and in the sidebar. It checks the clone's upstream
-branch and updates it: pulls the clone, builds and installs the `hypr-dots` meta package, then runs
-`./install.sh configs`. `./install.sh configs` registers the clone by writing
-`$XDG_STATE_HOME/proscenio/dotfiles.toml` (`~/.local/state/proscenio/dotfiles.toml` by default) with the clone's
-path and the installed commit.
+hypr-dots updates from a terminal in the clone:
 
-`./install.sh update` does the package and configs steps from a terminal, sets up
-[unlocking the keyring at login](#keyring) and updates the greetd files of the proscenio login
-screen. The shell's update leaves out the last two.
+```sh
+git pull --ff-only && ./install.sh update
+```
+
+`./install.sh update` lists the commits installed since the previous run. The shell's own buttons update the
+shell and the system packages, not hypr-dots.
 
 ## License
 

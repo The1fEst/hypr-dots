@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 STATE=$HOME/.local/state/hypr-dots
+INSTALLED_COMMIT=$STATE/installed-commit
 REGISTRATION=${XDG_STATE_HOME:-$HOME/.local/state}/proscenio/dotfiles.toml
 BACKUP=$STATE/backup/$(date +%Y%m%d-%H%M%S)
 SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packaging/PKGBUILD
@@ -18,10 +19,10 @@ SHELL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/proscenio/config.toml
 GREETER_FILES=/usr/share/proscenio/greeter
 GREETD_CONFIG=/etc/greetd/config.toml
 GREETER_DROP_IN=/etc/systemd/system/greetd.service.d/proscenio.conf
+PACKAGED_GREETER_DROP_IN=/usr/lib/systemd/system/greetd.service.d/proscenio.conf
 GREETER_TARGETS=(
   "greetd.toml $GREETD_CONFIG"
   "tmpfiles.conf /etc/tmpfiles.d/proscenio-greeter.conf"
-  "greetd-service.conf $GREETER_DROP_IN"
 )
 DISPLAY_MANAGER=/etc/systemd/system/display-manager.service
 
@@ -96,8 +97,7 @@ usage() {
   echo "  packages  paru, the proscenio and mayido packages and the hypr-dots meta package;"
   echo "            removes gnome-keyring unless another package or PAM needs it"
   echo "  configs   copies the configs in home/ into \$HOME, enables the session units, masks"
-  echo "            those of gnome-keyring if it is installed and registers this clone with"
-  echo "            the shell for updates"
+  echo "            those of gnome-keyring if it is installed"
   echo "  system    groups, services, default apps, GTK and Qt settings, fonts, unlocking the"
   echo "            oo7 keyring at login through PAM"
   echo "  shell     makes fish the login shell"
@@ -359,7 +359,6 @@ configs() {
   retire
   enable_units
   mask_gnome_keyring
-  register_with_shell
   if pgrep -x Hyprland >/dev/null; then
     hyprctl reload >/dev/null || true
   fi
@@ -367,9 +366,15 @@ configs() {
     echo "configs already match the repository"
   fi
   report_commits "$previous"
+  record_installed_commit
+  remove_registration
 }
 
 read_installed_commit() {
+  if [[ -r $INSTALLED_COMMIT ]]; then
+    cat "$INSTALLED_COMMIT"
+    return
+  fi
   [[ -r $REGISTRATION ]] || return 0
   sed -n 's/^commit = "\(.*\)"$/\1/p' "$REGISTRATION"
 }
@@ -392,24 +397,17 @@ report_commits() {
   fi
 }
 
-quote_toml_string() {
-  local value=${1//\\/\\\\}
-  printf '"%s"' "${value//\"/\\\"}"
+record_installed_commit() {
+  local commit
+  commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || return 0
+  mkdir -p "$STATE"
+  echo "$commit" >"$INSTALLED_COMMIT"
 }
 
-register_with_shell() {
-  local commit temporary_file
-  commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || return 0
-  mkdir -p "$(dirname "$REGISTRATION")"
-  temporary_file=$(mktemp "$REGISTRATION.XXXXXX")
-  {
-    echo 'name = "hypr-dots"'
-    echo "repository = $(quote_toml_string "$REPO")"
-    echo "commit = $(quote_toml_string "$commit")"
-    echo 'package = "pkg/hypr-dots"'
-    echo 'install = ["./install.sh", "configs"]'
-  } >"$temporary_file"
-  mv "$temporary_file" "$REGISTRATION"
+remove_registration() {
+  if grep -qxs 'name = "hypr-dots"' "$REGISTRATION"; then
+    rm -f "$REGISTRATION"
+  fi
 }
 
 show_diff() {
@@ -550,16 +548,24 @@ install_greeter_files() {
 update_greeter_files() {
   [[ -d $GREETER_FILES ]] &&
     grep -qsE "^[[:space:]]*command[[:space:]]*=.*$GREETER_FILES/" "$GREETD_CONFIG" || return 0
-  local entry name target is_drop_in_changed=
+  local entry name target
   for entry in "${GREETER_TARGETS[@]}"; do
     name=${entry% *}
     target=${entry#* }
     [[ -f $GREETER_FILES/$name ]] && ! cmp -s "$GREETER_FILES/$name" "$target" || continue
     install_greeter_file "$name" "$target"
-    [[ $target == "$GREETER_DROP_IN" ]] && is_drop_in_changed=1
     echo "updated $target, the login screen uses it from the next boot"
   done
-  [[ -z $is_drop_in_changed ]] || sudo systemctl daemon-reload
+  remove_greeter_drop_in
+}
+
+remove_greeter_drop_in() {
+  [[ -e $PACKAGED_GREETER_DROP_IN && -e $GREETER_DROP_IN ]] || return 0
+  back_up_system_file "$GREETER_DROP_IN"
+  sudo rm "$GREETER_DROP_IN"
+  sudo rmdir --ignore-fail-on-non-empty "$(dirname "$GREETER_DROP_IN")"
+  sudo systemctl daemon-reload
+  echo "removed $GREETER_DROP_IN, the package of the shell provides the drop-in"
 }
 
 add_oo7_to_greetd() {
@@ -588,10 +594,10 @@ login() {
   [[ -d $GREETER_FILES ]] || fail "the installed proscenio has no login screen, update it first"
   sudo pacman -S --needed --noconfirm greetd
   install_greeter_files
+  remove_greeter_drop_in
   sudo systemd-tmpfiles --create /etc/tmpfiles.d/proscenio-greeter.conf
   add_oo7_to_pam
   add_oo7_to_greetd
-  sudo systemctl daemon-reload
   current_unit=$(basename "$(readlink "$DISPLAY_MANAGER")")
   if [[ -n $current_unit && $current_unit != greetd.service ]]; then
     if sudo systemctl disable "$current_unit"; then
