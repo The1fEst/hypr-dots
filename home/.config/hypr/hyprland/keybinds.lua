@@ -96,54 +96,6 @@ hl.bind("SUPER + J", hl.dsp.layout("togglesplit"), { description = "Window: Togg
 hl.bind("SUPER + D", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }),
     { description = "Window: Fullscreen" })
 
---#/# bind = SUPER + F,, -- Toggle monocle layout on the current workspace
---#/# bind = SUPER + SHIFT + ←/→,, -- Cycle windows of the current workspace
--- Monocle is a built-in Hyprland layout: every window fills the workspace and only the
--- topmost one is visible. It is turned on per workspace with a workspace rule, so the
--- other workspaces keep tiling normally.
-local monocle_rules = {} -- [workspace id] = HL.WorkspaceRule
-
-local function toggle_monocle()
-    local ws = hl.get_active_workspace()
-    if not ws then
-        return
-    end
-    local rule = monocle_rules[ws.id]
-    if not rule then
-        -- Rules are created enabled, so the first press is the "on" press
-        monocle_rules[ws.id] = hl.workspace_rule({
-            workspace = ws.special and ws.name or tostring(ws.id),
-            layout = "monocle",
-        })
-        return
-    end
-    rule:set_enabled(ws.tiled_layout ~= "monocle")
-end
-
-local function cycle_windows(is_backward)
-    local ws = hl.get_active_workspace()
-    if ws and ws.tiled_layout == "monocle" then
-        -- Monocle's own layout message, it also raises the window it focuses
-        hl.dispatch(hl.dsp.layout(is_backward and "cycleprev" or "cyclenext"))
-    else
-        hl.dispatch(hl.dsp.window.cycle_next({ prev = is_backward }))
-    end
-end
-
-hl.bind("SUPER + F", function()
-    local plugin = hl.plugin.proscenio_hyprland
-    if plugin and plugin.toggle_fullscreen then
-        plugin.toggle_fullscreen()
-    else
-        toggle_monocle()
-    end
-end, { description = "Window: Toggle monocle layout" })
-hl.bind("SUPER + SHIFT + Left", function()
-    cycle_windows(true)
-end, { repeating = true, description = "Window: Cycle to previous window" })
-hl.bind("SUPER + SHIFT + Right", function()
-    cycle_windows(false)
-end, { repeating = true, description = "Window: Cycle to next window" })
 hl.bind("SUPER + ALT + F", hl.dsp.window.fullscreen_state({ internal = 0, client = 3, action = "toggle" }),
     { description = "Window: Fullscreen spoof" })
 hl.bind("SUPER + P", hl.dsp.window.pin(), { description = "Window: Pin" })

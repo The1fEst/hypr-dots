@@ -124,8 +124,6 @@ Settings → Appearance → Windows → Title bars (Install/Update), rebuilds it
 session start. Which windows get a bar, the buttons, the colors, the window rules and the fullscreen toggle
 are documented in proscenio's `docs/docs/title-bars.md`. The dots set none of them.
 
-Super + F toggles fullscreen through the plugin when it is loaded, and monocle through the dots' own layout otherwise.
-
 ## Opening files
 
 `~/.local/bin/xdg-open` shadows `/usr/bin/xdg-open`. When the file it is given has no default program

@@ -14,6 +14,9 @@ end
 -- Default configurations --
 require("hyprland.execs")
 require("hyprland.general")
+if is_file_exists("/usr/share/proscenio/hyprland/shell.lua") then
+    dofile("/usr/share/proscenio/hyprland/shell.lua")
+end
 require("hyprland.rules")
 if is_file_exists(HOME .. "/.config/hypr/hyprland/colors.lua") then
     require("hyprland.colors")
