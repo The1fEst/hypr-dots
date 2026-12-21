@@ -4,6 +4,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 STATE=$HOME/.local/state/hypr-dots
 INSTALLED_COMMIT=$STATE/installed-commit
+CLONE_FILE=$STATE/clone
 REGISTRATION=${XDG_STATE_HOME:-$HOME/.local/state}/proscenio/dotfiles.toml
 BACKUP=$STATE/backup/$(date +%Y%m%d-%H%M%S)
 SHELL_PKGBUILD=https://raw.githubusercontent.com/The1fEst/proscenio/main/packaging/PKGBUILD
@@ -305,6 +306,8 @@ configs() {
   local path previous
   local changed_count=0
   previous=$(read_installed_commit)
+  mkdir -p "$STATE"
+  echo "$REPO" >"$CLONE_FILE"
   for path in "${MANAGED[@]}"; do
     copy "$path"
   done

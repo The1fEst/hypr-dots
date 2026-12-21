@@ -132,11 +132,14 @@ instead of letting xdg-open's fallback start a browser. Everything else goes to 
 
 ## Updates
 
-hypr-dots updates from a terminal in the clone:
+hypr-dots updates from a terminal, from any directory:
 
 ```sh
-git pull --ff-only && ./install.sh update
+hypr-dots-update
 ```
+
+The command pulls the clone that `install.sh` last installed from and runs `./install.sh update` in it. `install.sh`
+records that clone in `~/.local/state/hypr-dots/clone`.
 
 `./install.sh update` lists the commits installed since the previous run. The shell's own buttons update the
 shell and the system packages, not hypr-dots.

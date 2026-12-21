@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+clone_file=$HOME/.local/state/hypr-dots/clone
+clone=$(cat "$clone_file" 2>/dev/null || true)
+if [[ -z $clone ]] || ! git -C "$clone" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "hypr-dots: no clone is recorded. Run ./install.sh update once in your hypr-dots clone." >&2
+  exit 1
+fi
+
+git -C "$clone" pull --ff-only
+exec "$clone/install.sh" update

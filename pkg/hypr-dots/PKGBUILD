@@ -1,6 +1,6 @@
 pkgname=hypr-dots
 pkgver=1.0
-pkgrel=15
+pkgrel=16
 pkgdesc='Everything the hypr-dots configs and the proscenio shell run on'
 arch=(any)
 license=(GPL-3.0-only)
@@ -73,9 +73,16 @@ depends=(
   xdg-utils
   zed
 )
-source=(90_hypr-dots.gschema.override)
-sha256sums=(2d9c3360c076e738f763e28962f7243087312bbdaf02cc8980ccedb9e7db2ec9)
+source=(
+  90_hypr-dots.gschema.override
+  hypr-dots-update
+)
+sha256sums=(
+  2d9c3360c076e738f763e28962f7243087312bbdaf02cc8980ccedb9e7db2ec9
+  7478cfafac180f0f0a75fe797951d177e30a3bca8041041c333c525ce4d4618c
+)
 
 package() {
   install -Dm644 -t "$pkgdir/usr/share/glib-2.0/schemas" 90_hypr-dots.gschema.override
+  install -Dm755 -t "$pkgdir/usr/bin" hypr-dots-update
 }
