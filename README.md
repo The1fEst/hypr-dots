@@ -141,6 +141,13 @@ hypr-dots-update
 The command pulls the clone that `install.sh` last installed from and runs `./install.sh update` in it. `install.sh`
 records that clone in `~/.local/state/hypr-dots/clone`.
 
+If the command is missing or reports that no clone is recorded, run this once in the clone. It installs the
+command and records the clone:
+
+```sh
+git pull --ff-only && ./install.sh update
+```
+
 `./install.sh update` lists the commits installed since the previous run. The shell's own buttons update the
 shell and the system packages, not hypr-dots.
 
